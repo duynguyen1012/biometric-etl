@@ -1,4 +1,4 @@
-name: Weekly Biometric ETL & Swim Debug Pipeline
+name: Weekly Biometric & Multi-Sport ETL Pipeline
 
 on:
   schedule:
@@ -113,7 +113,7 @@ jobs:
           repo = os.environ.get("REPO_NAME", "biometric-etl")
           run_url = os.environ.get("RUN_URL", "")
           msg = (
-              f"🚨 [Biometric ETL Failure]\n"
+              f"🚨 [Biometric & Multi-Sport ETL Failure]\n"
               f"Repository: {repo}\n"
               f"Workflow Run: {run_url}"
           )

@@ -10,7 +10,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Iterator
 
-from src.models import ActivityRecord, CleanedSwimSession, Wellness
+from src.models import ActivityRecord, CleanedSwimSession, Wellness, classify_sport_group
 
 logger = logging.getLogger(__name__)
 
@@ -437,6 +437,53 @@ class BiometricStorage:
                 (start_date.isoformat(), end_date.isoformat()),
             )
             return [ActivityRecord(**dict(row)) for row in cursor.fetchall()]
+
+    def get_recent_activities(
+        self,
+        *,
+        sport_type: str | None = None,
+        start_date: date | None = None,
+        end_date: date | None = None,
+        limit: int = 15,
+    ) -> list[ActivityRecord]:
+        """Fetch recent multi-sport workouts (newest first) with optional sport_type filter."""
+        safe_limit = max(1, min(int(limit), 200))
+        clauses: list[str] = []
+        params: list[object] = []
+
+        if start_date is not None:
+            clauses.append("activity_date >= ?")
+            params.append(start_date.isoformat())
+        if end_date is not None:
+            clauses.append("activity_date <= ?")
+            params.append(end_date.isoformat())
+
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self._connect() as conn:
+            cursor = conn.execute(
+                f"""
+                SELECT activity_id, start_date_local, activity_date, type, name,
+                       moving_time_sec, distance_m, calories, avg_hr, max_hr,
+                       icu_training_load
+                FROM activities_all
+                {where_sql}
+                ORDER BY start_date_local DESC;
+                """,
+                tuple(params),
+            )
+            records = [ActivityRecord(**dict(row)) for row in cursor.fetchall()]
+
+        if sport_type and sport_type.strip():
+            needle = sport_type.strip().lower()
+            records = [
+                r
+                for r in records
+                if needle in r.type.lower()
+                or needle in classify_sport_group(r.type).lower()
+                or needle in r.name.lower()
+            ]
+
+        return records[:safe_limit]
 
     def get_swim_sessions_range(
         self, start_date: date, end_date: date

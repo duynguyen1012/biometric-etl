@@ -1,33 +1,31 @@
-# Personal Biometric, Multi-Sport & Swim Debug ETL Pipeline
+# Holistic Biometric & Multi-Sport ETL Platform
 
 [![CI Pipeline](https://github.com/duynguyen1012/biometric-etl/actions/workflows/ci.yml/badge.svg)](https://github.com/duynguyen1012/biometric-etl/actions/workflows/ci.yml)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![FastAPI](https://img.shields.io/badge/FastAPI-Dashboard-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
-[![FastMCP](https://img.shields.io/badge/MCP-Tools%20%7C%20Resources%20%7C%20Prompts-6366F1)](https://modelcontextprotocol.io/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-Multi--Sport%20Dashboard-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
+[![FastMCP](https://img.shields.io/badge/MCP-5%20Tools%20%7C%202%20Resources%20%7C%202%20Prompts-6366F1)](https://modelcontextprotocol.io/)
 [![Docker](https://img.shields.io/badge/Docker-Multi--Stage-2496ED?logo=docker&logoColor=white)](./Dockerfile)
 [![License: MIT](https://img.shields.io/badge/License-MIT-10B981.svg)](./LICENSE)
 
-> **Live Interactive Dashboard Demo (70-Day Synthetic Telemetry):**
+> **Live Interactive Multi-Sport Dashboard Demo (70-Day Synthetic Telemetry):**
 > **[https://duynguyen1012.github.io/biometric-etl/](https://duynguyen1012.github.io/biometric-etl/)**
 
-An automated, production-grade **Python 3.11+ Data Engineering & Biometric Analytics Pipeline** that ingests daily physiological recovery metrics and multi-sport workouts from consumer wearables via **Intervals.icu**, repairs corrupted pool-swim `.FIT` binary lap telemetry, persists idempotent history in **SQLite**, and serves cleaned insights simultaneously to **Google Drive (for Gemini Spark)**, a **FastMCP Server**, and an interactive **FastAPI / Chart.js Web Dashboard**.
+An automated, production-grade **Python 3.11+ Multi-Sport Biometric ETL & Analytics Platform** that ingests daily physiological recovery metrics and all workout modalities (Strength/Gym, Badminton, Running, Cycling, HIIT, Walking, and optional cross-training) from consumer wearables via **Intervals.icu**, persists idempotent history in **SQLite**, computes **Week-over-Week (WoW)**, **Month-over-Month (MoM)**, and **30-day rolling baselines**, and serves actionable insights to **Google Drive (for Gemini Spark)**, a **FastMCP Server**, and an interactive **FastAPI / Chart.js Web Dashboard**.
 
 ---
 
-## Problem Statement & Real-World Engineering Challenges
+## Overview & Real-World Engineering Highlights
 
-Consumer wearables generate noisy telemetry locked behind restrictive ecosystems. Building a reliable personal data warehouse for AI-assisted coaching required solving four concrete engineering problems:
+Consumer wearables lock multi-sport and overnight wellness telemetry inside proprietary mobile silos. Turning noisy daily smartwatch streams into an AI-ready personal health warehouse required solving four practical engineering challenges:
 
-1. **Bridging Closed Wearable APIs via Resilient Cloud Relay:**
-   Consumer ecosystems (e.g., Huawei Watch Fit 5 / Huawei Health) restrict direct developer REST access and omit certain raw overnight streams (`HRV`, `SpO2`) on third-party bridges. The pipeline ingests multi-sport & wellness streams through **Health Sync → Intervals.icu REST API** using `httpx` with exponential backoff, jitter, `Retry-After` rate-limit compliance, and schema-safe null handling—computing physiological **Readiness (`0–100`)** from `Resting HR` vs. 30-day rolling baselines, `Sleep Duration & Score`, and Banister `CTL / ATL / TSB` training load.
-2. **Two-Stage Binary `.FIT` Swim-Lap Denoising & Split-Pair Merging (`MID_POOL_SPLIT_PAIR`):**
-   Wrist accelerometers frequently misinterpret mid-pool breaststroke glides or lane traffic slowdowns as wall push-offs, inflating a true `1,000m` (`40 × 25m`) session into `1,100m` (`44` lengths). Naive outlier deletion corrupts total moving time and stroke counts. `SwimDebugger` parses raw ANT+ `.FIT` `length` frames (`mesg 101`) via `fitdecode`:
-   - **Stage 1 (Mid-Pool Split-Pair Merge):** Detects adjacent sub-threshold half-laps whose combined duration matches the session's median 25m pace and **merges** their elapsed seconds and strokes into a single valid 25m length—conserving 100% of real swimming time and stroke volume while decrementing false lap counts.
-   - **Stage 2 (Isolated Glitch Filter):** Strips isolated turn-trigger glitches (`DURATION_TOO_SHORT`, `LOW_STROKE_GLITCH`, `PACE_SPLIT_OUTLIER`, `WALL_IDLE_DRIFT`) and recalculates `True Distance`, `True Pace/100m`, `True Strokes/25m`, and `True SWOLF`.
-3. **Zero-Quota Headless Google Drive Publishing:**
-   Personal Google Drive accounts reject `files.create()` calls from GCP Service Accounts (`HTTP 403 storageQuotaExceeded` due to 0-byte Service Account storage limits). Pre-seeding fixed target filenames under user ownership allows `GoogleDriveExporter` to execute idempotent `files.update()` media overwrites indefinitely at `05:30 ICT (UTC+7)` every Monday for downstream **Gemini Spark** ingestion.
-4. **Incremental `.FIT` Fetching & Single-File SQLite `WAL` Checkpointing:**
-   During 70-day rolling Month-over-Month (`MoM`) runs, `BiometricStorage` skips re-downloading immutable `.FIT` binaries for already-cleaned `swim_sessions` (cutting weekly HTTP calls by ~85–90% while preserving reconciled distances in `activities_all`) and runs `PRAGMA wal_checkpoint(TRUNCATE)` at teardown so GitHub Actions cache archives and shared Docker volumes always observe a self-contained `.db` file.
+1. **Resilient Cloud-to-Cloud Wearable Ingestion:**
+   Pulls daily recovery and universal workout streams through **Health Sync → Intervals.icu REST API** via `httpx` with exponential backoff, jitter, `Retry-After` compliance, and schema-safe null adaptation—computing physiological **Readiness (`0–100`)** from `Resting HR` vs. 30-day rolling Z-score baselines, `Sleep Duration & Score`, `VO2Max`, `Steps`, and Banister `CTL / ATL / TSB / ACWR` training load even when upstream bridges omit `HRV` or `SpO2`.
+2. **Multi-Horizon Workload & Intensity Analytics (`WoW` + Adaptive `MoM`):**
+   Tracks every sport modality in `activities_all` with proportional load share (`%`), duration-weighted average/peak heart rate, calorie expenditure, and session highlights. Automatically detects the **First Monday of each month** (`Asia/Ho_Chi_Minh`) to expand full calendar-month comparisons alongside weekly rolling 30-day trends.
+3. **Zero-Quota Headless Google Drive Sync & SQLite `WAL` Checkpointing:**
+   Bypasses GCP Service Account 0-byte creation quotas (`HTTP 403 storageQuotaExceeded`) on personal Google Drive via deterministic fixed-file `files.update()` media overwrites for Monday `05:30 UTC+7` **Gemini Spark** briefings. Executes `PRAGMA wal_checkpoint(TRUNCATE)` after upserts so GitHub Actions cache archives and multi-container Docker volumes always read a single consistent `.db` file.
+4. **Extensible Telemetry & Conditional Signal Denoising:**
+   Designed with modular sport processors that activate only when relevant—including an incremental binary `.FIT` pool-lap denoiser (`SwimDebugger`) that parses ANT+ `length` frames via `fitdecode` to merge mid-pool accelerometer split pairs (`MID_POOL_SPLIT_PAIR`) for historical swims, while automatically hiding swim sub-sections across Markdown reports and Dashboard views whenever zero pool sessions occur.
 
 ---
 
@@ -36,27 +34,27 @@ Consumer wearables generate noisy telemetry locked behind restrictive ecosystems
 ```mermaid
 flowchart LR
     subgraph Sources["Wearable & Cloud Relay"]
-        W["Smartwatch<br/>(Pool .FIT + Multi-Sport + Sleep/RHR)"] -->|"Health Sync"| ICU["Intervals.icu<br/>REST API v1"]
+        W["Smartwatch<br/>(Strength • Racket • Run • Ride • HIIT • Sleep/RHR)"] -->|"Health Sync"| ICU["Intervals.icu<br/>REST API v1"]
     end
 
-    subgraph Core["Python 3.11+ ETL & Denoising Core"]
-        CLIENT["IntervalsClient<br/>(Retry + Backoff + GZIP/ZIP .FIT)"]
-        SWIM["SwimDebugger<br/>(2-Stage .FIT Lap Filter & Split Merge)"]
-        DB[("SQLite Warehouse<br/>WAL + UPSERT Idempotency")]
-        ANALYZER["BiometricAnalyzer<br/>(Readiness + WoW / MoM + Banister TSB)"]
+    subgraph Core["Python 3.11+ Multi-Sport ETL Core"]
+        CLIENT["IntervalsClient<br/>(Retry + Backoff + Incremental Sync)"]
+        DB[("SQLite Warehouse<br/>WAL Checkpoint + Idempotent UPSERT")]
+        ANALYZER["BiometricAnalyzer<br/>(Readiness • WoW / MoM • Banister CTL/ATL/TSB)"]
+        COND["Optional .FIT Signal Denoiser<br/>(Conditional Swim Module)"]
     end
 
-    subgraph Outputs["AI, BI & Observability Consumers"]
-        GDRIVE["Google Drive Service Account<br/>(Fixed-File Overwrite → Gemini Spark)"]
-        MCP["FastMCP Server<br/>(4 Tools • 2 Resources • 2 Prompts)"]
-        DASH["FastAPI Web Dashboard<br/>& GitHub Pages Static Demo"]
-        ALERT["GitHub Actions Cron<br/>+ Discord / Telegram Webhook"]
+    subgraph Consumers["AI, BI & Observability Consumers"]
+        GDRIVE["Google Drive Service Account<br/>(Weekly Snapshot → Gemini Spark)"]
+        MCP["FastMCP Server<br/>(5 Tools • 2 Resources • 2 Prompts)"]
+        DASH["FastAPI Multi-Sport Dashboard<br/>& GitHub Pages Static Demo"]
+        ALERT["GitHub Actions Cron<br/>+ Discord / Telegram Alert Hook"]
     end
 
     ICU --> CLIENT
-    CLIENT -->|"Binary .FIT (Incremental)"| SWIM
-    CLIENT -->|"Wellness & Multi-Sport"| DB
-    SWIM -->|"Cleaned Laps & True SWOLF"| DB
+    CLIENT -->|"Wellness & Multi-Sport Activities"| DB
+    CLIENT -.->|"If Pool .FIT Present"| COND
+    COND -.->|"Reconciled Distance"| DB
     DB --> ANALYZER
     ANALYZER --> GDRIVE
     DB <--> MCP
@@ -66,35 +64,30 @@ flowchart LR
 
 ---
 
-## Swim Denoising Showcase (Before vs. After)
+## Key Platform Capabilities
 
-Real-world sensor-glitch pattern replicated in [`tests/test_swim_debugger.py`](./tests/test_swim_debugger.py) (`25m` pool, breaststroke):
-
-| Metric | Raw Watch Telemetry | Cleaned Output (`SwimDebugger`) | Delta / Correction |
-| :--- | :---: | :---: | :---: |
-| **Recorded Distance** | `1,100 m` | **`1,000 m`** | `-100 m` sensor inflation removed |
-| **25m Lengths** | `44` | **`40`** | `-4` phantom lengths (`2` outliers + `2` split merges) |
-| **Moving Time** | `1,275 s` | **`1,247 s`** | Split-pair seconds preserved; isolated noise removed |
-| **Pace (`/100m`)** | `01:56` *(artificially fast)* | **`02:05`** | True physiological pacing restored |
-| **True Strokes / 25m** | *skewed by 4-stroke half-laps* | **`6.0`** | Merged `#24+#25` (`36s, 8 strk`) & `#42+#43` (`33s, 9 strk`) |
-| **True SWOLF (25m)** | *unreliable* | **`37.2`** | Accurate stroke-efficiency index (`duration + strokes`) |
+- **Holistic Readiness & Banister Impulse-Response Modeling:** Evaluates daily recovery status (`OPTIMAL`, `NORMAL`, `STRAINED`, `RED_FLAG`) combining autonomic RHR drift, sleep debt/quality, 42-day Chronic Training Load (`CTL`), 7-day Acute Training Load (`ATL`), Training Stress Balance (`TSB`), and Acute:Chronic Workload Ratio (`ACWR`).
+- **Universal Multi-Sport Attribution:** Aggregates session frequency, active days, duration, proportional load share (`%`), active calories, and average/peak HR across Strength/Gym, Badminton/Racket sports, Running, Cycling, HIIT, Indoor Cardio, and Walking.
+- **Interactive FastAPI Dashboard & Zero-Backend Static Exporter:** Single-page Light Theme UI (Tailwind CSS + Chart.js) featuring multi-sport load/HR intensity charts, modality share doughnuts, 30-day RHR/sleep baselines, 60-day Banister curves, and top session logs—exportable via `--export-demo-dashboard` to standalone HTML.
+- **Production CI/CD & Container Hardening:** Automated PII/secret leak guard (`ci.yml`), multi-stage non-root `Dockerfile` with `tzdata`, 3-service `docker-compose.yml` with healthchecks, and optional Discord/Telegram failure notifications.
 
 ---
 
 ## Model Context Protocol (MCP) Capabilities
 
-[`src/mcp_server.py`](./src/mcp_server.py) implements all three MCP primitives (`Tools`, `Resources`, `Prompts`) over both `stdio` (local IDE / Claude Desktop) and `streamable-http` / `sse` (with timing-safe `MCP_AUTH_TOKEN` Bearer authentication):
+[`src/mcp_server.py`](./src/mcp_server.py) exposes **Tools**, **Resources**, and **Prompts** over both `stdio` (Claude Desktop / Cursor / IDE agents) and `streamable-http` / `sse` (protected by timing-safe `MCP_AUTH_TOKEN` Bearer authentication):
 
 | Primitive | Identifier | Description |
 | :--- | :--- | :--- |
-| **Tool** | `get_recovery_and_wellness_summary` | Returns Readiness (`0–100`), status (`OPTIMAL`/`NORMAL`/`STRAINED`/`RED_FLAG`), Banister `CTL/ATL/TSB`, and `WoW`/`MoM` RHR & sleep deltas. |
-| **Tool** | `get_multisport_breakdown` | Aggregates session counts, duration, calories, distance, and ICU load across all sports vs. the prior window. |
-| **Tool** | `get_cleaned_swim_audit` | Lists recent denoised pool swims with `raw` vs. `true` distance, `true_pace`, `true_swolf`, and `MID_POOL_SPLIT_PAIR` logs. |
+| **Tool** | `get_recovery_and_wellness_summary` | Returns Readiness (`0–100`), recovery classification, Banister `CTL/ATL/TSB/ACWR`, and `WoW`/`MoM` RHR & sleep deltas. |
+| **Tool** | `get_multisport_breakdown` | Aggregates sessions, duration, calories, load share `%`, and HR across all sport modalities vs. the prior window. |
+| **Tool** | `get_recent_activities` | Queries individual workouts with optional `sport_type` filter (`Badminton`, `Workout`, `Run`, `Ride`, `HIIT`, `Walk`). |
 | **Tool** | `trigger_data_sync` | Triggers incremental Intervals.icu → SQLite sync (safely blocked in mock mode or when API credentials are absent). |
-| **Resource** | `biometric://reports/latest-markdown` | Full weekly Markdown briefing rendered directly from SQLite. |
-| **Resource** | `biometric://reports/latest-json` | Structured `WeeklySnapshot` JSON document for zero-hallucination LLM grounding. |
-| **Prompt** | `weekly_coaching_briefing` | Sports-physiology prompt template pre-populated with live `TSB`, `RHR`, and multi-sport workload context. |
-| **Prompt** | `swim_technique_audit` | Swim biomechanics prompt template targeting stroke economy and `SWOLF` optimization. |
+| **Tool** | `get_cleaned_swim_audit` | Auxiliary tool returning historical `.FIT` pool-swim denoising logs when applicable. |
+| **Resource** | `biometric://reports/latest-markdown` | Latest holistic weekly biometric & multi-sport Markdown report rendered from SQLite. |
+| **Resource** | `biometric://reports/latest-json` | Structured `WeeklySnapshot` JSON payload for deterministic LLM grounding. |
+| **Prompt** | `weekly_coaching_briefing` | Hybrid strength & endurance coaching prompt pre-loaded with live readiness, `TSB`, and weekly workload metrics. |
+| **Prompt** | `multisport_training_and_recovery_audit` | Audits cardio vs. resistance polarization, glycolytic strain, and `ACWR` overtraining risk across all sports. |
 
 ---
 
@@ -114,10 +107,10 @@ source .venv/bin/activate
 
 pip install -r requirements.txt
 
-# 1. Run full test suite (17 unit & integration tests)
+# 1. Run full unit & integration test suite
 pytest -v
 
-# 2. Run end-to-end 70-day pipeline on synthetic multi-sport & .FIT swim data
+# 2. Run end-to-end 70-day pipeline on synthetic multi-sport & wellness data
 python -m src.main --mock --dry-run --days 70
 
 # 3. Export standalone interactive HTML dashboard
@@ -135,7 +128,7 @@ python -m src.mcp_server --transport streamable-http --port 8080
 
 ```bash
 cp .env.example .env
-# Seed synthetic telemetry into the shared Docker SQLite volume, then start services:
+# Seed synthetic multi-sport telemetry into the shared SQLite volume, then start services:
 docker compose run --rm etl python -m src.main --mock --dry-run --days 70 --db-path /app/data/biometric_history.db
 docker compose up -d dashboard mcp-server
 # Dashboard: http://localhost:8000  |  MCP Health: http://localhost:8080/health
@@ -151,22 +144,22 @@ biometric-etl/
 │   ├── ci.yml                     # Secret/PII leak guard + pytest + E2E mock smoke tests
 │   └── weekly_etl.yml             # Scheduled Monday 05:30 UTC+7 ETL + failure webhook alert
 ├── docs/
-│   └── index.html                 # Standalone interactive demo dashboard (GitHub Pages)
+│   └── index.html                 # Standalone interactive multi-sport demo (GitHub Pages)
 ├── src/
 │   ├── config.py                  # Validated Pydantic Settings (v2)
-│   ├── models.py                  # Domain schemas (Wellness, ActivityRecord, CleanedSwimSession, WeeklySnapshot)
-│   ├── intervals_client.py        # Resilient Intervals.icu API client & GZIP/ZIP .FIT downloader
-│   ├── swim_debugger.py           # 2-stage .FIT lap denoiser & MID_POOL_SPLIT_PAIR merger
-│   ├── storage.py                 # Idempotent SQLite warehouse + incremental cache + WAL checkpoint
+│   ├── models.py                  # Schemas for Wellness, ActivityRecord, MultiSport & WeeklySnapshot
+│   ├── intervals_client.py        # Resilient Intervals.icu REST client & incremental payload fetcher
 │   ├── biometric_analyzer.py      # Readiness scoring, 30d baselines, WoW/MoM & Banister load analytics
-│   ├── drive_exporter.py          # Markdown/JSON renderer & Google Drive Service Account updater
-│   ├── mcp_server.py              # FastMCP server (4 Tools, 2 Resources, 2 Prompts + Bearer Auth)
-│   ├── dashboard.py               # FastAPI single-page analytics UI & static HTML exporter
-│   └── main.py                    # CLI entrypoint (--mock, --dry-run, --force-refresh-swim, --export-demo-dashboard)
+│   ├── storage.py                 # Idempotent SQLite warehouse + sport queries + WAL checkpoint
+│   ├── drive_exporter.py          # Holistic Markdown/JSON renderer & Google Drive updater
+│   ├── mcp_server.py              # FastMCP server (5 Tools, 2 Resources, 2 Prompts + Bearer Auth)
+│   ├── dashboard.py               # FastAPI multi-sport analytics UI & static HTML exporter
+│   ├── swim_debugger.py           # Optional auxiliary .FIT pool-lap denoiser module
+│   └── main.py                    # CLI entrypoint (--mock, --dry-run, --include-monthly, --export-demo-dashboard)
 ├── tests/
-│   ├── test_biometric_analyzer.py # WoW/MoM calendar logic, readiness rules, SQLite idempotency
-│   ├── test_mcp_and_dashboard.py  # FastMCP tools/resources/prompts, Bearer auth, incremental .FIT, WAL, FastAPI
-│   └── test_swim_debugger.py      # Binary .FIT CRC builder, phantom filtering & split-pair conservation
+│   ├── test_biometric_analyzer.py # WoW/MoM logic, zero-swim conditional hiding, readiness & SQLite tests
+│   ├── test_mcp_and_dashboard.py  # FastMCP tools/resources/prompts, multi-sport dashboard & zero-swim UI tests
+│   └── test_swim_debugger.py      # Auxiliary .FIT binary parser & split-pair merge unit tests
 ├── Dockerfile                     # Multi-stage python:3.11-slim + tzdata + non-root runtime user
 ├── docker-compose.yml             # Orchestrates etl, dashboard (:8000), and mcp-server (:8080)
 ├── .env.example                   # Placeholder configuration template
@@ -178,14 +171,14 @@ biometric-etl/
 
 ## Environment Variables
 
-Copy `.env.example` to `.env`. All credentials are optional when running with `--mock --dry-run`.
+Copy `.env.example` to `.env`. All external credentials are optional when running with `--mock --dry-run`.
 
 | Variable | Default | Description |
 | :--- | :--- | :--- |
 | `INTERVALS_ATHLETE_ID` | `""` | Intervals.icu Athlete ID (e.g., `i000000`) |
 | `INTERVALS_API_KEY` | `""` | Intervals.icu personal developer API key |
 | `SQLITE_DB_PATH` | `data/biometric_history.db` | Path to local SQLite warehouse |
-| `LOCAL_EXPORT_DIR` | `data/exports` | Output folder for Markdown & JSON reports |
+| `LOCAL_EXPORT_DIR` | `data/exports` | Output folder for Markdown & JSON snapshots |
 | `GDRIVE_FOLDER_ID` | `""` | Target Google Drive folder ID (`your_folder_id`) |
 | `GDRIVE_SERVICE_ACCOUNT_FILE` | `""` | Path to local GCP Service Account JSON key file |
 | `GDRIVE_SERVICE_ACCOUNT_JSON` | `""` | Inline or Base64-encoded Service Account JSON (used in GitHub Actions) |

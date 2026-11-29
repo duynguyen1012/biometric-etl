@@ -1,4 +1,4 @@
-"""FastAPI Web Dashboard & Standalone Static GitHub Pages Exporter (`docs/index.html`)."""
+"""FastAPI Multi-Sport Biometric Dashboard & Standalone Static GitHub Pages Exporter (`docs/index.html`)."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ logger = logging.getLogger("biometric_dashboard")
 
 
 class SwimAuditPoint(BaseModel):
-    """Data point for Swim Denoising Audit (Before vs After) chart & table."""
+    """Data point for optional secondary .FIT Swim Denoising panel."""
 
     activity_id: str
     date_label: str
@@ -97,7 +97,7 @@ _MONTH_NAMES_EN = (
 
 
 def _translate_month_label(label: str) -> str:
-    """Convert internal Vietnamese period labels into clean English portfolio labels."""
+    """Convert internal period labels into clean English portfolio labels."""
     m = re.match(r"^Tháng\s+(\d{1,2})/(\d{4})$", label.strip())
     if m:
         m_idx = int(m.group(1))
@@ -106,7 +106,7 @@ def _translate_month_label(label: str) -> str:
             return f"{_MONTH_NAMES_EN[m_idx]} {yr}"
     if "30 ngày gần nhất" in label:
         return "Last 30 Days"
-    if "30 ngày trước đó" in label:
+    if "30 ngày liền trước" in label or "30 ngày trước đó" in label:
         return "Prior 30 Days"
     return label
 
@@ -126,11 +126,11 @@ def _build_english_status_summary(snapshot: WeeklySnapshot) -> str:
 
     parts: list[str] = []
     if status == RecoveryStatus.OPTIMAL:
-        parts.append("Autonomic recovery and training readiness are optimal.")
+        parts.append("Autonomic recovery and multi-sport readiness are optimal.")
     elif status == RecoveryStatus.NORMAL:
         parts.append("Physiological recovery is stable within normal 30-day baselines.")
     elif status == RecoveryStatus.STRAINED:
-        parts.append("Accumulated fatigue detected — prioritize aerobic recovery and sleep.")
+        parts.append("Accumulated training fatigue detected — prioritize aerobic recovery and sleep.")
     else:
         parts.append("High physiological strain alert — reduce acute intensity immediately.")
 
@@ -154,7 +154,7 @@ def build_dashboard_payload(
     as_of_date: date | None = None,
     is_demo: bool = False,
 ) -> DashboardPayload:
-    """Assemble full dashboard payload from SQLite history."""
+    """Assemble full multi-sport dashboard payload from SQLite history."""
     anchor = as_of_date or storage.get_latest_recorded_date() or current_date_vn()
     start_60d = anchor - timedelta(days=69)
     start_30d = anchor - timedelta(days=29)
@@ -197,8 +197,8 @@ def build_dashboard_payload(
     ]
     wellness_30d = [pt for pt in banister_series if pt.date >= start_30d.isoformat()]
 
-    recent_swims = storage.get_latest_swim_sessions(limit=12)
-    recent_swims.reverse()  # Chronological left-to-right for charting
+    # Scope optional swim audit series strictly to swims present in the active window
+    recent_swims = sorted(swims_all, key=lambda s: s.start_time)[-12:]
     swim_points: list[SwimAuditPoint] = []
     for s in recent_swims:
         raw_pace_sec = (
@@ -248,7 +248,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Biometric & Swim Debug Analytics Dashboard</title>
+  <title>Holistic Biometric & Multi-Sport Analytics Dashboard</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -256,6 +256,8 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
   <style>
     body { font-family: 'Inter', system-ui, -apple-system, sans-serif; }
     .card { background: #ffffff; border: 1px solid #e2e8f0; border-radius: 1rem; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04); }
+    details > summary { list-style: none; }
+    details > summary::-webkit-details-marker { display: none; }
   </style>
 </head>
 <body class="bg-slate-50 text-slate-800 antialiased min-h-screen">
@@ -266,7 +268,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
         <div class="w-10 h-10 rounded-xl bg-sky-600 text-white flex items-center justify-center font-bold text-lg shadow-sm">B</div>
         <div>
           <div class="flex flex-wrap items-center gap-2.5">
-            <h1 class="text-lg sm:text-xl font-bold text-slate-900 tracking-tight">Personal Biometric & Swim Debug Pipeline</h1>
+            <h1 class="text-lg sm:text-xl font-bold text-slate-900 tracking-tight">Holistic Biometric & Multi-Sport Analytics</h1>
             <span id="demo-badge" class="hidden px-2.5 py-0.5 text-xs font-semibold rounded-full bg-amber-100 text-amber-800 border border-amber-200">
               Interactive Demo • 70d Synthetic Data
             </span>
@@ -289,7 +291,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     <div id="empty-banner" class="hidden rounded-xl border border-sky-200 bg-sky-50 px-4 py-3 text-xs text-sky-900">
       <strong>Local SQLite database is currently empty.</strong> Run
       <code class="px-1.5 py-0.5 rounded bg-white border border-sky-200 font-mono">python -m src.main --mock --dry-run --days 70</code>
-      to populate synthetic multi-sport & swim telemetry, or run without <code class="font-mono">--mock</code> using your Intervals.icu credentials.
+      to populate synthetic multi-sport & wellness telemetry, or run without <code class="font-mono">--mock</code> using your Intervals.icu credentials.
     </div>
 
     <!-- 1. KPI Cards & Recovery Gauge -->
@@ -358,27 +360,38 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
       </div>
     </section>
 
-    <!-- 2. Swim Denoising Audit (Before vs After) -->
-    <section class="card p-6">
-      <div class="flex flex-wrap items-center justify-between gap-4 mb-4">
-        <div>
-          <h2 class="text-base font-bold text-slate-900">Swim Denoising Engine — Raw Watch vs Cleaned True Distance (.FIT)</h2>
-          <p class="text-xs text-slate-500">Compares raw watch telemetry against phantom-filtered & mid-pool split-merged (MID_POOL_SPLIT_PAIR) 25m pool metrics</p>
+    <!-- 2. PRIMARY HERO: Multi-Sport Workload, Volume & Intensity Breakdown -->
+    <section class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+      <div class="card p-6 lg:col-span-8">
+        <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+          <div>
+            <h2 id="ms-hero-title" class="text-base font-bold text-slate-900">Multi-Sport Workload & Intensity Breakdown</h2>
+            <p class="text-xs text-slate-500">Compares ICU training load (Current vs Prior period) alongside average cardiovascular intensity (HR bpm) across sports</p>
+          </div>
+          <div class="flex flex-wrap gap-2 text-xs">
+            <span id="ms-pill-days" class="px-3 py-1 rounded-full bg-sky-50 text-sky-700 font-semibold border border-sky-200">Active Days: —</span>
+            <span id="ms-pill-kcal" class="px-3 py-1 rounded-full bg-emerald-50 text-emerald-700 font-semibold border border-emerald-200">Calories: —</span>
+          </div>
         </div>
-        <div class="flex flex-wrap gap-2 text-xs">
-          <span id="swim-pill-true" class="px-3 py-1 rounded-full bg-sky-50 text-sky-700 font-semibold border border-sky-200">True Swim: —</span>
-          <span id="swim-pill-removed" class="px-3 py-1 rounded-full bg-rose-50 text-rose-700 font-semibold border border-rose-200">Filtered: —</span>
-          <span id="swim-pill-swolf" class="px-3 py-1 rounded-full bg-indigo-50 text-indigo-700 font-semibold border border-indigo-200">True SWOLF: —</span>
+        <div class="h-72">
+          <canvas id="msHeroChart"></canvas>
         </div>
       </div>
-      <div class="h-72">
-        <canvas id="swimAuditChart"></canvas>
+
+      <div class="card p-6 lg:col-span-4 flex flex-col justify-between">
+        <div class="mb-2">
+          <h2 id="ms-share-title" class="text-base font-bold text-slate-900">Training Load Distribution (%)</h2>
+          <p class="text-xs text-slate-500">Proportional physiological load across endurance, racket, HIIT & strength modalities</p>
+        </div>
+        <div class="h-64 flex items-center justify-center">
+          <canvas id="msShareChart"></canvas>
+        </div>
       </div>
     </section>
 
-    <!-- 3. Wellness 30d Trend & Multi-Sport Breakdown -->
+    <!-- 3. Wellness 30d Trend & Banister 60d Impulse-Response Curve -->
     <section class="grid grid-cols-1 lg:grid-cols-12 gap-6">
-      <div class="card p-6 lg:col-span-7">
+      <div class="card p-6 lg:col-span-6">
         <div class="mb-4">
           <h2 class="text-base font-bold text-slate-900">30-Day RHR & Sleep Trend (vs 30d Rolling Baseline)</h2>
           <p class="text-xs text-slate-500">Tracks daily autonomic nervous system response (Resting HR) alongside nightly sleep duration</p>
@@ -388,31 +401,20 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
         </div>
       </div>
 
-      <div class="card p-6 lg:col-span-5">
+      <div class="card p-6 lg:col-span-6">
         <div class="mb-4">
-          <h2 id="ms-chart-title" class="text-base font-bold text-slate-900">Multi-Sport Workload Breakdown (Weekly WoW)</h2>
-          <p class="text-xs text-slate-500">Aggregates all wearable sport modalities by Intervals.icu training load</p>
+          <h2 class="text-base font-bold text-slate-900">60-Day Banister Curve — Fitness (CTL), Fatigue (ATL) & Form (TSB)</h2>
+          <p class="text-xs text-slate-500">42-day Chronic Training Load (CTL), 7-day Acute Training Load (ATL), and Training Stress Balance (TSB)</p>
         </div>
         <div class="h-72">
-          <canvas id="multisportChart"></canvas>
+          <canvas id="banisterChart"></canvas>
         </div>
       </div>
     </section>
 
-    <!-- 4. Banister Impulse-Response Curve (60 Days) -->
-    <section class="card p-6">
-      <div class="mb-4">
-        <h2 class="text-base font-bold text-slate-900">60-Day Banister Impulse-Response Curve — Fitness (CTL), Fatigue (ATL) & Form (TSB)</h2>
-        <p class="text-xs text-slate-500">42-day Chronic Training Load (CTL), 7-day Acute Training Load (ATL), and Training Stress Balance (TSB = CTL - ATL)</p>
-      </div>
-      <div class="h-72">
-        <canvas id="banisterChart"></canvas>
-      </div>
-    </section>
-
-    <!-- Compact Multi-Sport & Swim Audit Tables -->
+    <!-- 4. Multi-Sport Modality Table & Top Highlighted Workouts -->
     <section class="grid grid-cols-1 lg:grid-cols-12 gap-6">
-      <div class="card p-6 lg:col-span-6 overflow-x-auto">
+      <div class="card p-6 lg:col-span-7 overflow-x-auto">
         <h3 id="ms-table-title" class="text-sm font-bold text-slate-900 mb-3">Multi-Sport Modality Breakdown</h3>
         <table class="w-full text-xs text-left border-collapse">
           <thead>
@@ -420,34 +422,77 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
               <th class="py-2 pr-3">Sport Modality</th>
               <th class="py-2 px-2 text-center">Sessions</th>
               <th class="py-2 px-2 text-right">Duration</th>
+              <th class="py-2 px-2 text-right">Share</th>
               <th class="py-2 px-2 text-right">Calories</th>
-              <th class="py-2 pl-2 text-right">ICU Load</th>
+              <th class="py-2 px-2 text-right">ICU Load</th>
+              <th class="py-2 pl-2 text-right">Avg / Max HR</th>
             </tr>
           </thead>
           <tbody id="ms-table-body" class="divide-y divide-slate-100"></tbody>
         </table>
       </div>
 
-      <div class="card p-6 lg:col-span-6 overflow-x-auto">
-        <h3 class="text-sm font-bold text-slate-900 mb-3">Recent Pool Swim Denoising Audit</h3>
+      <div class="card p-6 lg:col-span-5 overflow-x-auto">
+        <h3 class="text-sm font-bold text-slate-900 mb-3">Top Highlighted Workouts (Last 7 Days)</h3>
         <table class="w-full text-xs text-left border-collapse">
           <thead>
             <tr class="border-b border-slate-200 text-slate-400 uppercase">
-              <th class="py-2 pr-2">Session</th>
-              <th class="py-2 px-2 text-right">Raw → True</th>
-              <th class="py-2 px-2 text-center">Phantom Laps</th>
-              <th class="py-2 px-2 text-right">True Pace</th>
-              <th class="py-2 pl-2 text-right">SWOLF</th>
+              <th class="py-2 pr-2">Date</th>
+              <th class="py-2 px-2">Session</th>
+              <th class="py-2 px-2 text-right">Duration</th>
+              <th class="py-2 px-2 text-right">HR</th>
+              <th class="py-2 pl-2 text-right">Load</th>
             </tr>
           </thead>
-          <tbody id="swim-table-body" class="divide-y divide-slate-100"></tbody>
+          <tbody id="highlight-table-body" class="divide-y divide-slate-100"></tbody>
         </table>
       </div>
     </section>
+
+    <!-- 5. CONDITIONAL SECONDARY PANEL: Pool Swim .FIT Denoising Audit (Auto-hidden when 0 swims) -->
+    <details id="swim-optional-panel" class="card hidden">
+      <summary class="px-6 py-4 cursor-pointer select-none flex flex-wrap items-center justify-between gap-3 hover:bg-slate-50/80 rounded-2xl transition">
+        <div class="flex items-center gap-2.5">
+          <span class="px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide rounded bg-slate-100 text-slate-600 border border-slate-200">Optional Telemetry Module</span>
+          <span class="text-sm font-semibold text-slate-800">Pool Swim Binary .FIT Sensor Denoising Audit</span>
+          <span id="swim-optional-count" class="text-xs text-slate-500"></span>
+        </div>
+        <span class="text-xs font-medium text-sky-600">Click to expand / collapse ▾</span>
+      </summary>
+      <div class="px-6 pb-6 pt-2 border-t border-slate-100 space-y-5">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <p class="text-xs text-slate-500">Auxiliary 25m pool accelerometer audit — filters turn glitches & merges mid-pool split-lap pairs (<code class="font-mono">MID_POOL_SPLIT_PAIR</code>)</p>
+          <div class="flex flex-wrap gap-2 text-xs">
+            <span id="swim-pill-true" class="px-3 py-1 rounded-full bg-sky-50 text-sky-700 font-semibold border border-sky-200">True Swim: —</span>
+            <span id="swim-pill-removed" class="px-3 py-1 rounded-full bg-rose-50 text-rose-700 font-semibold border border-rose-200">Filtered: —</span>
+            <span id="swim-pill-swolf" class="px-3 py-1 rounded-full bg-indigo-50 text-indigo-700 font-semibold border border-indigo-200">True SWOLF: —</span>
+          </div>
+        </div>
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <div class="lg:col-span-7 h-60">
+            <canvas id="swimAuditChart"></canvas>
+          </div>
+          <div class="lg:col-span-5 overflow-x-auto">
+            <table class="w-full text-xs text-left border-collapse">
+              <thead>
+                <tr class="border-b border-slate-200 text-slate-400 uppercase">
+                  <th class="py-2 pr-2">Session</th>
+                  <th class="py-2 px-2 text-right">Raw → True</th>
+                  <th class="py-2 px-2 text-center">Phantoms</th>
+                  <th class="py-2 px-2 text-right">Pace</th>
+                  <th class="py-2 pl-2 text-right">SWOLF</th>
+                </tr>
+              </thead>
+              <tbody id="swim-table-body" class="divide-y divide-slate-100"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </details>
   </main>
 
   <footer class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 text-center text-xs text-slate-400">
-    Personal Biometric ETL & Swim Debug Pipeline • Python 3.11 + FastAPI + FastMCP + SQLite
+    Holistic Biometric & Multi-Sport ETL Platform • Python 3.11 + FastAPI + FastMCP + SQLite
   </footer>
 
   <script>
@@ -464,16 +509,19 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
       INSUFFICIENT_DATA: { pill: 'bg-slate-100 text-slate-600 border-slate-200', color: '#64748b' }
     };
 
+    const SPORT_PALETTE = ['#0284c7', '#6366f1', '#10b981', '#f59e0b', '#ec4899', '#14b8a6', '#8b5cf6', '#64748b'];
+
     function formatSportNameEn(rawLabel) {
       if (!rawLabel) return 'Other';
       const s = String(rawLabel);
-      if (s.includes('Swim')) return '🏊 Pool Swim';
-      if (s.includes('Gym') || s.includes('Kháng lực')) return '🏋️ Strength & Gym';
+      if (s.includes('Gym') || s.includes('Kháng lực') || s.includes('Workout')) return '🏋️ Strength & Gym';
+      if (s.includes('Badminton') || s.includes('vợt')) return '🏸 Badminton';
+      if (s.includes('Run') || s.includes('Chạy bộ')) return '🏃 Running';
+      if (s.includes('Ride') || s.includes('Đạp xe')) return '🚴 Cycling';
       if (s.includes('HIIT')) return '🔥 HIIT';
-      if (s.includes('Badminton')) return '🏸 Badminton';
-      if (s.includes('Cycling') || s.includes('Đạp xe')) return '🚴 Cycling';
-      if (s.includes('Cardio') || s.includes('Chạy')) return '🏃 Running & Cardio';
       if (s.includes('Walk') || s.includes('Đi bộ')) return '🚶 Walking';
+      if (s.includes('Stepper') || s.includes('Cardio')) return '⚡ Indoor Cardio';
+      if (s.includes('Swim') || s.includes('Bơi')) return '🏊 Pool Swim';
       if (s.includes('Khác') || s.includes('Other')) return '🏅 Other Sports';
       return s;
     }
@@ -535,7 +583,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
       document.getElementById('readiness-score').textContent = snap.recovery_score;
       document.getElementById('summary-text').textContent = data.status_summary_en || snap.recovery_status;
 
-      // Gauge Chart
+      // 1. Gauge Chart
       destroyChart('gauge');
       charts.gauge = new Chart(document.getElementById('gaugeChart'), {
         type: 'doughnut',
@@ -552,7 +600,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
         options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false }, tooltip: { enabled: false } } }
       });
 
-      // KPI Cards (adapt to WoW vs MoM)
+      // KPI Cards (WoW vs MoM)
       const isWow = periodMode === 'wow';
       const rhrBase = snap.biometric_baselines.rhr_bpm;
       const rhrMom = snap.monthly_biometrics.rhr_bpm;
@@ -599,42 +647,46 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
       document.getElementById('kpi-ms-sub').textContent =
         `Active Calories: ${Math.round(ms.calories_curr).toLocaleString()} kcal • Total ICU Load: ${Math.round(ms.load_curr)}`;
 
-      // Swim Audit Pills & Chart
-      const sw = isWow ? snap.swim_summary_7d : snap.swim_summary_curr_month;
-      document.getElementById('swim-pill-true').textContent =
-        `True Swim: ${Math.round(sw.true_total_distance_m)}m (${sw.sessions_count} sessions)`;
-      document.getElementById('swim-pill-removed').textContent =
-        `Filtered: -${Math.round(sw.phantom_distance_removed_m)}m (${sw.phantom_laps_removed} phantom laps)`;
-      document.getElementById('swim-pill-swolf').textContent =
-        `True SWOLF: ${sw.avg_true_swolf ?? '—'} • Pace: ${sw.avg_true_pace_per_100m_str}/100m`;
+      // 2. PRIMARY HERO: Multi-Sport Workload & Intensity Breakdown
+      document.getElementById('ms-hero-title').textContent = isWow
+        ? 'Multi-Sport Workload & Intensity Breakdown (Weekly WoW)'
+        : `Multi-Sport Workload & Intensity Breakdown (${currMonthLbl} vs ${prevMonthLbl})`;
+      document.getElementById('ms-share-title').textContent = isWow
+        ? '7-Day Load Share (%)'
+        : `${currMonthLbl} Load Share (%)`;
+      document.getElementById('ms-pill-days').textContent = isWow
+        ? `Active Days: ${ms.active_days_curr}/7d`
+        : `Active Days: ${ms.active_days_curr}d`;
+      document.getElementById('ms-pill-kcal').textContent =
+        `Calories: ${Math.round(ms.calories_curr).toLocaleString()} kcal (${fmtSigned(ms.calories_delta_pct, 1, '%')})`;
 
-      destroyChart('swim');
-      const sPts = data.swim_audit_series || [];
-      charts.swim = new Chart(document.getElementById('swimAuditChart'), {
+      const spRows = ms.by_sport || [];
+      destroyChart('msHero');
+      charts.msHero = new Chart(document.getElementById('msHeroChart'), {
         type: 'bar',
         data: {
-          labels: sPts.map(p => p.date_label),
+          labels: spRows.map(r => formatSportNameEn(r.sport_group)),
           datasets: [
             {
-              label: 'Raw Watch Distance (m)',
-              data: sPts.map(p => p.raw_distance_m),
-              backgroundColor: '#cbd5e1',
-              borderRadius: 6,
-              yAxisID: 'y'
-            },
-            {
-              label: 'Cleaned True Distance (m)',
-              data: sPts.map(p => p.true_distance_m),
+              label: isWow ? 'Current 7d Load' : `${currMonthLbl} Load`,
+              data: spRows.map(r => r.load_curr),
               backgroundColor: '#0284c7',
               borderRadius: 6,
               yAxisID: 'y'
             },
             {
+              label: isWow ? 'Prior 7d Load' : `${prevMonthLbl} Load`,
+              data: spRows.map(r => r.load_prev),
+              backgroundColor: '#cbd5e1',
+              borderRadius: 6,
+              yAxisID: 'y'
+            },
+            {
               type: 'line',
-              label: 'True SWOLF (25m)',
-              data: sPts.map(p => p.true_swolf),
-              borderColor: '#6366f1',
-              backgroundColor: '#6366f1',
+              label: 'Avg Heart Rate (bpm)',
+              data: spRows.map(r => r.avg_hr_curr),
+              borderColor: '#e11d48',
+              backgroundColor: '#e11d48',
               tension: 0.3,
               pointRadius: 4,
               yAxisID: 'y1'
@@ -646,13 +698,36 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
           maintainAspectRatio: false,
           interaction: { mode: 'index', intersect: false },
           scales: {
-            y: { position: 'left', title: { display: true, text: 'Distance (m)' }, grid: { color: '#f1f5f9' } },
-            y1: { position: 'right', title: { display: true, text: 'SWOLF' }, grid: { drawOnChartArea: false } }
+            y: { position: 'left', title: { display: true, text: 'ICU Training Load' }, grid: { color: '#f1f5f9' } },
+            y1: { position: 'right', min: 80, max: 190, title: { display: true, text: 'Avg HR (bpm)' }, grid: { drawOnChartArea: false } }
           }
         }
       });
 
-      // Wellness 30d Trend Chart
+      destroyChart('msShare');
+      const activeSpRows = spRows.filter(r => r.load_curr > 0 || r.duration_min_curr > 0);
+      charts.msShare = new Chart(document.getElementById('msShareChart'), {
+        type: 'doughnut',
+        data: {
+          labels: activeSpRows.map(r => formatSportNameEn(r.sport_group)),
+          datasets: [{
+            data: activeSpRows.map(r => r.load_share_pct || r.duration_share_pct || 0),
+            backgroundColor: activeSpRows.map((_, i) => SPORT_PALETTE[i % SPORT_PALETTE.length]),
+            borderWidth: 2,
+            borderColor: '#ffffff',
+            cutout: '62%'
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: {
+            legend: { position: 'bottom', labels: { boxWidth: 10, font: { size: 11 } } }
+          }
+        }
+      });
+
+      // 3. Wellness 30d Trend Chart
       destroyChart('wellness');
       const w30 = data.wellness_30d_series || [];
       charts.wellness = new Chart(document.getElementById('wellnessTrendChart'), {
@@ -700,40 +775,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
         }
       });
 
-      // Multi-Sport Comparison Chart
-      destroyChart('multisport');
-      document.getElementById('ms-chart-title').textContent = isWow
-        ? 'Multi-Sport Workload Breakdown (Current vs Prior 7d)'
-        : `Multi-Sport Workload Breakdown (${currMonthLbl} vs ${prevMonthLbl})`;
-      const spRows = ms.by_sport || [];
-      charts.multisport = new Chart(document.getElementById('multisportChart'), {
-        type: 'bar',
-        data: {
-          labels: spRows.map(r => formatSportNameEn(r.sport_group)),
-          datasets: [
-            {
-              label: isWow ? 'Current 7d (ICU Load)' : `${currMonthLbl} (ICU Load)`,
-              data: spRows.map(r => r.load_curr),
-              backgroundColor: '#0ea5e9',
-              borderRadius: 5
-            },
-            {
-              label: isWow ? 'Prior 7d (ICU Load)' : `${prevMonthLbl} (ICU Load)`,
-              data: spRows.map(r => r.load_prev),
-              backgroundColor: '#cbd5e1',
-              borderRadius: 5
-            }
-          ]
-        },
-        options: {
-          indexAxis: 'y',
-          responsive: true,
-          maintainAspectRatio: false,
-          scales: { x: { grid: { color: '#f1f5f9' } } }
-        }
-      });
-
-      // Banister 60d Chart
+      // 4. Banister 60d Chart
       destroyChart('banister');
       const b60 = data.banister_60d_series || [];
       charts.banister = new Chart(document.getElementById('banisterChart'), {
@@ -774,32 +816,119 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
         }
       });
 
-      // Multi-sport Table
+      // 5. Multi-sport Table & Top Highlighted Workouts
       document.getElementById('ms-table-title').textContent = isWow
         ? 'Multi-Sport Modality Breakdown (Current vs Prior 7d)'
         : `Multi-Sport Modality Breakdown (${currMonthLbl} vs ${prevMonthLbl})`;
       const msBody = document.getElementById('ms-table-body');
-      msBody.innerHTML = spRows.map(r => `
+      msBody.innerHTML = spRows.map(r => {
+        const hrText = r.avg_hr_curr
+          ? `${Math.round(r.avg_hr_curr)}${r.max_hr_curr ? ' / ' + Math.round(r.max_hr_curr) : ''} bpm`
+          : '—';
+        return `
         <tr>
           <td class="py-2 pr-3 font-medium text-slate-800">${formatSportNameEn(r.sport_group)}</td>
           <td class="py-2 px-2 text-center text-slate-600">${r.sessions_curr} <span class="text-slate-400">/ ${r.sessions_prev}</span></td>
           <td class="py-2 px-2 text-right font-medium">${fmtHoursMins(r.duration_min_curr)}</td>
+          <td class="py-2 px-2 text-right text-slate-600">${(r.load_share_pct ?? 0).toFixed(1)}%</td>
           <td class="py-2 px-2 text-right text-slate-600">${Math.round(r.calories_curr).toLocaleString()} kcal</td>
-          <td class="py-2 pl-2 text-right font-semibold text-sky-700">${Math.round(r.load_curr)}</td>
+          <td class="py-2 px-2 text-right font-semibold text-sky-700">${Math.round(r.load_curr)}</td>
+          <td class="py-2 pl-2 text-right text-slate-600">${hrText}</td>
         </tr>
-      `).join('');
+      `}).join('');
 
-      // Swim Audit Table
-      const swimBody = document.getElementById('swim-table-body');
-      swimBody.innerHTML = [...sPts].reverse().slice(0, 8).map(s => `
-        <tr>
-          <td class="py-2 pr-2 font-medium text-slate-700">${s.date_label}</td>
-          <td class="py-2 px-2 text-right"><span class="text-slate-400 line-through mr-1">${Math.round(s.raw_distance_m)}</span><span class="font-semibold text-slate-900">${Math.round(s.true_distance_m)}m</span></td>
-          <td class="py-2 px-2 text-center">${s.phantom_laps > 0 ? `<span class="px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 font-medium">-${s.phantom_laps}${s.merged_pairs > 0 ? ` (${s.merged_pairs} merged)` : ''}</span>` : '<span class="text-emerald-600">0</span>'}</td>
-          <td class="py-2 px-2 text-right font-semibold text-slate-800">${s.true_pace_str}</td>
-          <td class="py-2 pl-2 text-right font-semibold text-indigo-600">${s.true_swolf ?? '—'}</td>
-        </tr>
-      `).join('');
+      const hlRows = snap.highlighted_activities_7d || [];
+      const hlBody = document.getElementById('highlight-table-body');
+      if (hlRows.length === 0) {
+        hlBody.innerHTML = `<tr><td colspan="5" class="py-4 text-center text-slate-400">No workouts recorded in the current 7-day window.</td></tr>`;
+      } else {
+        hlBody.innerHTML = hlRows.map(a => {
+          const dtShort = String(a.start_date_local || a.activity_date).slice(5, 16).replace('T', ' ');
+          const durStr = fmtHoursMins((a.moving_time_sec || 0) / 60);
+          const hrStr = a.avg_hr ? `${Math.round(a.avg_hr)}${a.max_hr ? '/' + Math.round(a.max_hr) : ''}` : '—';
+          return `
+          <tr>
+            <td class="py-2 pr-2 text-slate-500 whitespace-nowrap">${dtShort}</td>
+            <td class="py-2 px-2"><div class="font-medium text-slate-800">${a.name}</div><div class="text-[11px] text-slate-400">${formatSportNameEn(a.type)}</div></td>
+            <td class="py-2 px-2 text-right font-medium">${durStr}</td>
+            <td class="py-2 px-2 text-right text-slate-600">${hrStr}</td>
+            <td class="py-2 pl-2 text-right font-semibold text-sky-700">${a.icu_training_load ? Math.round(a.icu_training_load) : '—'}</td>
+          </tr>
+        `}).join('');
+      }
+
+      // 6. CONDITIONAL SECONDARY SWIM AUDIT PANEL (Hidden completely when 0 swims)
+      const sPts = data.swim_audit_series || [];
+      const swimPanel = document.getElementById('swim-optional-panel');
+      destroyChart('swim');
+
+      if (sPts.length === 0) {
+        swimPanel.classList.add('hidden');
+        document.getElementById('swim-table-body').innerHTML = '';
+      } else {
+        swimPanel.classList.remove('hidden');
+        document.getElementById('swim-optional-count').textContent = `(${sPts.length} session${sPts.length > 1 ? 's' : ''} in history)`;
+        const sw = isWow ? snap.swim_summary_7d : snap.swim_summary_curr_month;
+        document.getElementById('swim-pill-true').textContent =
+          `True Swim: ${Math.round(sw.true_total_distance_m)}m (${sw.sessions_count} sessions)`;
+        document.getElementById('swim-pill-removed').textContent =
+          `Filtered: -${Math.round(sw.phantom_distance_removed_m)}m (${sw.phantom_laps_removed} phantom laps)`;
+        document.getElementById('swim-pill-swolf').textContent =
+          `True SWOLF: ${sw.avg_true_swolf ?? '—'} • Pace: ${sw.avg_true_pace_per_100m_str}/100m`;
+
+        charts.swim = new Chart(document.getElementById('swimAuditChart'), {
+          type: 'bar',
+          data: {
+            labels: sPts.map(p => p.date_label),
+            datasets: [
+              {
+                label: 'Raw Watch Distance (m)',
+                data: sPts.map(p => p.raw_distance_m),
+                backgroundColor: '#cbd5e1',
+                borderRadius: 6,
+                yAxisID: 'y'
+              },
+              {
+                label: 'Cleaned True Distance (m)',
+                data: sPts.map(p => p.true_distance_m),
+                backgroundColor: '#0284c7',
+                borderRadius: 6,
+                yAxisID: 'y'
+              },
+              {
+                type: 'line',
+                label: 'True SWOLF (25m)',
+                data: sPts.map(p => p.true_swolf),
+                borderColor: '#6366f1',
+                backgroundColor: '#6366f1',
+                tension: 0.3,
+                pointRadius: 4,
+                yAxisID: 'y1'
+              }
+            ]
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            interaction: { mode: 'index', intersect: false },
+            scales: {
+              y: { position: 'left', title: { display: true, text: 'Distance (m)' }, grid: { color: '#f1f5f9' } },
+              y1: { position: 'right', title: { display: true, text: 'SWOLF' }, grid: { drawOnChartArea: false } }
+            }
+          }
+        });
+
+        const swimBody = document.getElementById('swim-table-body');
+        swimBody.innerHTML = [...sPts].reverse().slice(0, 6).map(s => `
+          <tr>
+            <td class="py-2 pr-2 font-medium text-slate-700">${s.date_label}</td>
+            <td class="py-2 px-2 text-right"><span class="text-slate-400 line-through mr-1">${Math.round(s.raw_distance_m)}</span><span class="font-semibold text-slate-900">${Math.round(s.true_distance_m)}m</span></td>
+            <td class="py-2 px-2 text-center">${s.phantom_laps > 0 ? `<span class="px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 font-medium">-${s.phantom_laps}${s.merged_pairs > 0 ? ` (${s.merged_pairs} merged)` : ''}</span>` : '<span class="text-emerald-600">0</span>'}</td>
+            <td class="py-2 px-2 text-right font-semibold text-slate-800">${s.true_pace_str}</td>
+            <td class="py-2 pl-2 text-right font-semibold text-indigo-600">${s.true_swolf ?? '—'}</td>
+          </tr>
+        `).join('');
+      }
     }
 
     async function boot() {
@@ -825,7 +954,6 @@ def render_dashboard_html(embedded_payload: DashboardPayload | None = None) -> s
     if embedded_payload is None:
         embedded_json = "null"
     else:
-        # Escape `</` to prevent premature script tag termination
         embedded_json = embedded_payload.model_dump_json().replace("</", "<\\/")
     return DASHBOARD_HTML_TEMPLATE.replace("__EMBEDDED_JSON_PLACEHOLDER__", embedded_json)
 
@@ -835,6 +963,7 @@ def export_static_demo_dashboard(
     *,
     days: int = 70,
     as_of_date: date | None = None,
+    include_swims: bool = True,
 ) -> Path:
     """Generate a 100% synthetic, anonymized standalone HTML dashboard for GitHub Pages."""
     from src.main import generate_mock_dataset
@@ -852,6 +981,7 @@ def export_static_demo_dashboard(
             as_of_date=anchor,
             days=max(days, 70),
             debugger=debugger,
+            include_swims=include_swims,
         )
         storage.upsert_wellness(wellness_list)
         storage.upsert_activities(activities_list)
@@ -878,8 +1008,8 @@ def create_dashboard_app(settings: Settings | None = None) -> FastAPI:
     """Create FastAPI web application serving live analytics API and single-page UI."""
     cfg = settings or get_settings()
     application = FastAPI(
-        title="Personal Biometric & Swim Debug Dashboard",
-        version="2.1.0",
+        title="Holistic Biometric & Multi-Sport Analytics Dashboard",
+        version="3.0.0",
     )
 
     @application.get("/api/health")

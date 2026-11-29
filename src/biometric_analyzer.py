@@ -262,6 +262,13 @@ class BiometricAnalyzer:
         for act in prev_acts:
             prev_by_group[act.sport_group].append(act)
 
+        tot_dur_c = round(sum(a.moving_time_sec for a in curr_acts) / 60.0, 1)
+        tot_dur_p = round(sum(a.moving_time_sec for a in prev_acts) / 60.0, 1)
+        tot_cal_c = round(sum(a.calories or 0.0 for a in curr_acts), 0)
+        tot_cal_p = round(sum(a.calories or 0.0 for a in prev_acts), 0)
+        tot_load_c = round(sum(a.icu_training_load or 0.0 for a in curr_acts), 1)
+        tot_load_p = round(sum(a.icu_training_load or 0.0 for a in prev_acts), 1)
+
         all_groups = set(curr_by_group.keys()) | set(prev_by_group.keys())
         sport_rows: list[SportGroupComparison] = []
 
@@ -281,7 +288,13 @@ class BiometricAnalyzer:
             load_c = round(sum(a.icu_training_load or 0.0 for a in c_list), 1)
             load_p = round(sum(a.icu_training_load or 0.0 for a in p_list), 1)
 
-            # Duration-weighted average HR for current period
+            dur_share = round((dur_c / tot_dur_c) * 100.0, 1) if tot_dur_c > 0 else 0.0
+            if tot_load_c > 0:
+                load_share = round((load_c / tot_load_c) * 100.0, 1)
+            else:
+                load_share = dur_share
+
+            # Duration-weighted average HR and peak Max HR for current period
             hr_items = [
                 (a.avg_hr, max(a.moving_time_sec, 1.0))
                 for a in c_list
@@ -292,6 +305,9 @@ class BiometricAnalyzer:
                 total_w = sum(w for _, w in hr_items)
                 avg_hr_c = round(sum((hr or 0.0) * w for hr, w in hr_items) / total_w, 0)
 
+            max_hrs = [a.max_hr for a in c_list if a.max_hr is not None and a.max_hr > 0]
+            max_hr_c = round(max(max_hrs), 0) if max_hrs else None
+
             sport_rows.append(
                 SportGroupComparison(
                     sport_group=grp,
@@ -300,6 +316,7 @@ class BiometricAnalyzer:
                     duration_min_curr=dur_c,
                     duration_min_prev=dur_p,
                     duration_delta_pct=_pct_change(dur_c, dur_p),
+                    duration_share_pct=dur_share,
                     distance_km_curr=dist_km_c,
                     distance_km_prev=dist_km_p,
                     calories_curr=cal_c,
@@ -308,7 +325,9 @@ class BiometricAnalyzer:
                     load_curr=load_c,
                     load_prev=load_p,
                     load_delta_pct=_pct_change(load_c, load_p),
+                    load_share_pct=load_share,
                     avg_hr_curr=avg_hr_c,
+                    max_hr_curr=max_hr_c,
                 )
             )
 
@@ -316,13 +335,6 @@ class BiometricAnalyzer:
             key=lambda r: (r.load_curr, r.duration_min_curr, r.load_prev, r.duration_min_prev),
             reverse=True,
         )
-
-        tot_dur_c = round(sum(a.moving_time_sec for a in curr_acts) / 60.0, 1)
-        tot_dur_p = round(sum(a.moving_time_sec for a in prev_acts) / 60.0, 1)
-        tot_cal_c = round(sum(a.calories or 0.0 for a in curr_acts), 0)
-        tot_cal_p = round(sum(a.calories or 0.0 for a in prev_acts), 0)
-        tot_load_c = round(sum(a.icu_training_load or 0.0 for a in curr_acts), 1)
-        tot_load_p = round(sum(a.icu_training_load or 0.0 for a in prev_acts), 1)
 
         return MultiSportPeriodComparison(
             sessions_curr=len(curr_acts),
@@ -817,6 +829,28 @@ class BiometricAnalyzer:
             acts_curr_month, acts_prev_month, cleaned_swim_map
         )
 
+        # Build reconciled 7-day activities & top highlighted workouts across ALL sports
+        reconciled_7d: list[ActivityRecord] = []
+        for act in acts_curr_7d:
+            if act.activity_id in cleaned_swim_map:
+                reconciled_7d.append(
+                    act.model_copy(
+                        update={"distance_m": cleaned_swim_map[act.activity_id].true_distance_m}
+                    )
+                )
+            else:
+                reconciled_7d.append(act)
+
+        highlighted_7d = sorted(
+            reconciled_7d,
+            key=lambda a: (
+                a.icu_training_load or 0.0,
+                a.moving_time_sec,
+                a.calories or 0.0,
+            ),
+            reverse=True,
+        )[:8]
+
         return WeeklySnapshot(
             generated_at=datetime.now(vn_tz),
             timezone_name=VN_TZ_NAME,
@@ -848,5 +882,7 @@ class BiometricAnalyzer:
             swim_summary_curr_month=self.summarize_swim_period(swim_curr_month),
             swim_summary_prev_month=self.summarize_swim_period(swim_prev_month),
             wellness_7d=wellness_7d,
+            activities_7d=reconciled_7d,
+            highlighted_activities_7d=highlighted_7d,
             swim_sessions_7d=swim_7d,
         )

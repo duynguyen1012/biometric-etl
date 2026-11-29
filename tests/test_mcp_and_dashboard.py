@@ -56,8 +56,8 @@ def _unwrap_mcp_result(call_result: object) -> object:
     return call_result
 
 
-def test_mcp_server_four_tools_on_mock_data(tmp_path: Path) -> None:
-    """Verify all 4 MCP tools return valid, structured domain data over FastMCP Client."""
+def test_mcp_server_five_tools_on_mock_data(tmp_path: Path) -> None:
+    """Verify all 5 MCP tools (including universal get_recent_activities) return valid structured data."""
     db_path = _seed_mock_sqlite(tmp_path, "mock_biometric.db")
     settings = Settings(
         sqlite_db_path=db_path,
@@ -74,6 +74,7 @@ def test_mcp_server_four_tools_on_mock_data(tmp_path: Path) -> None:
             assert {
                 "get_recovery_and_wellness_summary",
                 "get_multisport_breakdown",
+                "get_recent_activities",
                 "get_cleaned_swim_audit",
                 "trigger_data_sync",
             }.issubset(tool_names)
@@ -105,23 +106,34 @@ def test_mcp_server_four_tools_on_mock_data(tmp_path: Path) -> None:
             assert r2["window_days"] == 7
             assert r2["summary"]["sessions_curr"] > 0
             sport_groups = {g["sport_group"] for g in r2["summary"]["by_sport"]}
-            assert "Bơi lội (Swim)" in sport_groups
             assert "Gym / Kháng lực (Workout)" in sport_groups
+            assert "Cầu lông / Thể thao vợt" in sport_groups
+            assert "Chạy bộ (Run)" in sport_groups
 
-            # Tool 3: Cleaned swim audit
+            # Tool 3: Universal get_recent_activities with sport_type filter
+            r_badminton = _unwrap_mcp_result(
+                await client.call_tool(
+                    "get_recent_activities",
+                    {"sport_type": "Badminton", "days": 21, "limit": 5},
+                )
+            )
+            assert isinstance(r_badminton, list)
+            assert len(r_badminton) >= 1
+            assert all(item["type"] == "Badminton" for item in r_badminton)
+            assert "icu_training_load" in r_badminton[0]
+            assert "duration_min" in r_badminton[0]
+
+            # Tool 4: Auxiliary cleaned swim audit
             r3 = _unwrap_mcp_result(
                 await client.call_tool("get_cleaned_swim_audit", {"limit": 5})
             )
             assert isinstance(r3, list)
-            assert 1 <= len(r3) <= 5
+            assert len(r3) >= 1
             first_swim = r3[0]
             assert "raw_distance_m" in first_swim
             assert "true_distance_m" in first_swim
-            assert "true_pace" in first_swim
-            assert "true_swolf" in first_swim
-            assert "merged_split_pairs_count" in first_swim
 
-            # Tool 4: trigger_data_sync blocks safely in mock mode
+            # Tool 5: trigger_data_sync blocks safely in mock mode
             r4 = _unwrap_mcp_result(
                 await client.call_tool("trigger_data_sync", {"days": 14})
             )
@@ -206,7 +218,8 @@ def test_fastapi_dashboard_endpoints_and_static_demo_export(tmp_path: Path) -> N
         ui_resp = client.get("/")
         assert ui_resp.status_code == 200
         assert "text/html" in ui_resp.headers["content-type"]
-        assert "Swim Denoising Engine" in ui_resp.text
+        assert "Multi-Sport Workload & Intensity Breakdown" in ui_resp.text
+        assert "Top Highlighted Workouts" in ui_resp.text
         assert "Weekly (WoW)" in ui_resp.text
         assert "Monthly (MoM)" in ui_resp.text
 
@@ -220,13 +233,49 @@ def test_fastapi_dashboard_endpoints_and_static_demo_export(tmp_path: Path) -> N
     assert demo_html_path.is_file()
     html_text = demo_html_path.read_text(encoding="utf-8")
     assert '"is_demo":true' in html_text
-    assert "demo_swim_" in html_text
+    assert "demo_badminton_" in html_text
     assert "Interactive Demo" in html_text
     assert "your_intervals_api_key_here" not in html_text
 
 
+def test_dashboard_zero_swims_hides_optional_swim_panel(tmp_path: Path) -> None:
+    """Verify dashboard API & static exporter work cleanly with 0 swim sessions (no division by zero)."""
+    db_path = tmp_path / "zero_swims.db"
+    storage = BiometricStorage(db_path)
+    debugger = SwimDebugger()
+    wellness, activities, swims = generate_mock_dataset(
+        as_of_date=date(2026, 11, 29),
+        days=70,
+        debugger=debugger,
+        include_swims=False,
+    )
+    assert swims == []
+    storage.upsert_wellness(wellness)
+    storage.upsert_activities(activities)
+
+    app = create_dashboard_app(Settings(sqlite_db_path=db_path, biometric_mock_mode=True))
+    with TestClient(app) as client:
+        resp = client.get("/api/dashboard")
+        assert resp.status_code == 200
+        payload = DashboardPayload.model_validate(resp.json())
+        assert payload.swim_audit_series == []
+        assert payload.snapshot.swim_summary_7d.sessions_count == 0
+        assert payload.snapshot.multisport_wow.sessions_curr > 0
+
+    zero_swim_html = tmp_path / "zero_swim_demo.html"
+    export_static_demo_dashboard(
+        zero_swim_html,
+        days=70,
+        as_of_date=date(2026, 11, 29),
+        include_swims=False,
+    )
+    rendered = zero_swim_html.read_text(encoding="utf-8")
+    assert '"swim_audit_series":[]' in rendered
+    assert 'id="swim-optional-panel" class="card hidden"' in rendered
+
+
 def test_mcp_resources_and_prompts_three_pillars(tmp_path: Path) -> None:
-    """Verify FastMCP exposes Resources (Markdown + JSON) and Prompts alongside Tools."""
+    """Verify FastMCP exposes Resources (Markdown + JSON) and Multi-Sport Prompts alongside Tools."""
     db_path = _seed_mock_sqlite(tmp_path, "mock_pillars.db")
     settings = Settings(sqlite_db_path=db_path, biometric_mock_mode=True)
     mcp_server = create_mcp_server(settings)
@@ -241,7 +290,7 @@ def test_mcp_resources_and_prompts_three_pillars(tmp_path: Path) -> None:
             md_contents = await client.read_resource("biometric://reports/latest-markdown")
             assert len(md_contents) >= 1
             md_text = getattr(md_contents[0], "text", "")
-            assert "BÁO CÁO" in md_text or "Readiness" in md_text or "2026-11-29" in md_text
+            assert "Weekly Biometric & Multi-Sport Snapshot" in md_text
 
             json_contents = await client.read_resource("biometric://reports/latest-json")
             assert len(json_contents) >= 1
@@ -250,7 +299,11 @@ def test_mcp_resources_and_prompts_three_pillars(tmp_path: Path) -> None:
 
             prompts = await client.list_prompts()
             prompt_names = {p.name for p in prompts}
-            assert {"weekly_coaching_briefing", "swim_technique_audit"}.issubset(prompt_names)
+            assert {
+                "weekly_coaching_briefing",
+                "multisport_training_and_recovery_audit",
+            }.issubset(prompt_names)
+            assert "swim_technique_audit" not in prompt_names
 
             p1 = await client.get_prompt(
                 "weekly_coaching_briefing",
@@ -261,12 +314,12 @@ def test_mcp_resources_and_prompts_three_pillars(tmp_path: Path) -> None:
             assert "2026-11-29" in p1_text
 
             p2 = await client.get_prompt(
-                "swim_technique_audit",
-                {"target_pace_per_100m": "01:55"},
+                "multisport_training_and_recovery_audit",
+                {"training_focus": "racket_and_strength_balance"},
             )
             p2_text = str(p2.messages[0].content)
-            assert "01:55" in p2_text
-            assert "SWOLF" in p2_text
+            assert "racket_and_strength_balance" in p2_text
+            assert "ACWR" in p2_text
 
     asyncio.run(_exercise_resources_and_prompts())
 
@@ -374,4 +427,5 @@ def test_sqlite_wal_safe_checkpoint_truncates_journal(tmp_path: Path) -> None:
         assert wal_file.stat().st_size == 0
 
     reopened = BiometricStorage(db_path)
-    assert len(reopened.get_latest_swim_sessions(limit=5)) == 5
+    assert len(reopened.get_recent_activities(limit=5)) == 5
+    assert len(reopened.get_latest_swim_sessions(limit=5)) == 3

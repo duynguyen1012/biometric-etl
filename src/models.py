@@ -263,6 +263,7 @@ class SportGroupComparison(BaseModel):
     duration_min_curr: float = 0.0
     duration_min_prev: float = 0.0
     duration_delta_pct: float | None = None
+    duration_share_pct: float = 0.0
     distance_km_curr: float = 0.0
     distance_km_prev: float = 0.0
     calories_curr: float = 0.0
@@ -271,7 +272,9 @@ class SportGroupComparison(BaseModel):
     load_curr: float = 0.0
     load_prev: float = 0.0
     load_delta_pct: float | None = None
+    load_share_pct: float = 0.0
     avg_hr_curr: float | None = None
+    max_hr_curr: float | None = None
 
 
 class MultiSportPeriodComparison(BaseModel):
@@ -377,4 +380,6 @@ class WeeklySnapshot(BaseModel):
     swim_summary_prev_month: SwimPeriodSummary = Field(default_factory=SwimPeriodSummary)
 
     wellness_7d: list[Wellness] = Field(default_factory=list)
+    activities_7d: list[ActivityRecord] = Field(default_factory=list)
+    highlighted_activities_7d: list[ActivityRecord] = Field(default_factory=list)
     swim_sessions_7d: list[CleanedSwimSession] = Field(default_factory=list)

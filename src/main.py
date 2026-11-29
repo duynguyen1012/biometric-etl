@@ -44,8 +44,10 @@ def generate_mock_dataset(
     as_of_date: date,
     days: int,
     debugger: SwimDebugger,
+    *,
+    include_swims: bool = True,
 ) -> tuple[list[Wellness], list[ActivityRecord], list[CleanedSwimSession]]:
-    """Generate realistic 70-day multi-sport Huawei Watch Fit 5 dataset (WoW & MoM ready)."""
+    """Generate realistic 70-day multi-sport biometric dataset (Strength, Badminton, Run, Ride, HIIT, Walk)."""
     rng = random.Random(42)
     total_days = max(days, 65)
     start_date = as_of_date - timedelta(days=total_days - 1)
@@ -54,120 +56,164 @@ def generate_mock_dataset(
     all_activities: list[ActivityRecord] = []
     swim_sessions: list[CleanedSwimSession] = []
 
-    ctl_val = 10.5
-    atl_val = 13.0
+    ctl_val = 22.0
+    atl_val = 24.0
 
     for offset in range(total_days):
         cur_date = start_date + timedelta(days=offset)
         is_recent_week = cur_date >= (as_of_date - timedelta(days=6))
 
         progress = offset / max(total_days - 1, 1)
-        rhr_base = 51.5 - (2.8 * progress)
-        sleep_base = 432.0 if not is_recent_week else 452.0
-        sleep_total = round(rng.gauss(sleep_base, 22.0), 1)
-        sleep_score = round(min(96.0, max(68.0, rng.gauss(81.0, 4.2))), 0)
+        rhr_base = 52.0 - (2.6 * progress)
+        sleep_base = 434.0 if not is_recent_week else 454.0
+        sleep_total = round(rng.gauss(sleep_base, 20.0), 1)
+        sleep_score = round(min(96.0, max(70.0, rng.gauss(82.0, 4.0))), 0)
         sleep_quality = 2 if sleep_score >= 78 else 3
-        vo2_est = round(47.2 + (1.8 * progress), 1)
-        weight_est = round(68.4 - (0.9 * progress), 1)
+        vo2_est = round(47.5 + (2.0 * progress), 1)
+        weight_est = round(68.6 - (1.0 * progress), 1)
 
-        # Generate daily multi-sport activities
         daily_load = 0.0
         dow = cur_date.weekday()
 
-        # Walk almost daily
-        walk_dt = datetime.combine(cur_date, dt_time(hour=12, minute=15))
-        walk_load = 3.0
-        daily_load += walk_load
-        all_activities.append(
-            ActivityRecord(
-                activity_id=f"mock_walk_{cur_date.strftime('%Y%m%d')}",
-                start_date_local=walk_dt,
-                activity_date=cur_date,
-                type="Walk",
-                name="Lunch Walk",
-                moving_time_sec=float(rng.randint(600, 1200)),
-                distance_m=float(rng.randint(800, 1600)),
-                calories=float(rng.randint(45, 95)),
-                avg_hr=108.0,
-                max_hr=125.0,
-                icu_training_load=walk_load,
+        # 1. Active Recovery / Mobility Walk (Mon..Sat)
+        if dow != 6:
+            walk_dt = datetime.combine(cur_date, dt_time(hour=12, minute=20))
+            walk_load = 4.0
+            daily_load += walk_load
+            all_activities.append(
+                ActivityRecord(
+                    activity_id=f"demo_walk_{cur_date.strftime('%Y%m%d')}",
+                    start_date_local=walk_dt,
+                    activity_date=cur_date,
+                    type="Walk",
+                    name="Midday Brisk Walk",
+                    moving_time_sec=float(rng.randint(900, 1500)),
+                    distance_m=float(rng.randint(1200, 2200)),
+                    calories=float(rng.randint(65, 115)),
+                    avg_hr=float(rng.randint(102, 112)),
+                    max_hr=float(rng.randint(120, 130)),
+                    icu_training_load=walk_load,
+                )
             )
-        )
 
-        # Gym / Strength Workout on Tue & Sat
-        if dow in (1, 5):
-            gym_dt = datetime.combine(cur_date, dt_time(hour=17, minute=0))
-            gym_load = 16.0
+        # 2. Strength / Resistance Training on Tue, Thu & Sat
+        if dow in (1, 3, 5):
+            gym_dt = datetime.combine(cur_date, dt_time(hour=17, minute=30))
+            gym_load = float(rng.randint(20, 28))
             daily_load += gym_load
             all_activities.append(
                 ActivityRecord(
-                    activity_id=f"mock_gym_{cur_date.strftime('%Y%m%d')}",
+                    activity_id=f"demo_gym_{cur_date.strftime('%Y%m%d')}",
                     start_date_local=gym_dt,
                     activity_date=cur_date,
                     type="Workout",
-                    name="Afternoon Workout",
-                    moving_time_sec=3300.0,
+                    name="Strength & Conditioning",
+                    moving_time_sec=float(rng.randint(2700, 3600)),
                     distance_m=None,
-                    calories=210.0,
-                    avg_hr=112.0,
-                    max_hr=142.0,
+                    calories=float(rng.randint(240, 330)),
+                    avg_hr=float(rng.randint(116, 126)),
+                    max_hr=float(rng.randint(146, 158)),
                     icu_training_load=gym_load,
                 )
             )
 
-        # HIIT on Thu & Sun
-        if dow in (3, 6):
-            hiit_dt = datetime.combine(cur_date, dt_time(hour=9, minute=15))
-            hiit_load = 18.0
-            daily_load += hiit_load
+        # 3. Tempo / Aerobic Run on Mon & Fri morning
+        if dow in (0, 4):
+            run_dt = datetime.combine(cur_date, dt_time(hour=6, minute=15))
+            run_dist = float(rng.randint(5200, 8200))
+            run_dur = round(run_dist * rng.uniform(0.31, 0.35), 0)
+            run_load = float(rng.randint(32, 46))
+            daily_load += run_load
             all_activities.append(
                 ActivityRecord(
-                    activity_id=f"mock_hiit_{cur_date.strftime('%Y%m%d')}",
-                    start_date_local=hiit_dt,
+                    activity_id=f"demo_run_{cur_date.strftime('%Y%m%d')}",
+                    start_date_local=run_dt,
                     activity_date=cur_date,
-                    type="HighIntensityIntervalTraining",
-                    name="Morning HIIT",
-                    moving_time_sec=1800.0,
-                    distance_m=None,
-                    calories=195.0,
-                    avg_hr=134.0,
-                    max_hr=165.0,
-                    icu_training_load=hiit_load,
+                    type="Run",
+                    name="Morning Aerobic Run",
+                    moving_time_sec=run_dur,
+                    distance_m=run_dist,
+                    calories=float(round(run_dist * 0.062)),
+                    avg_hr=float(rng.randint(146, 156)),
+                    max_hr=float(rng.randint(168, 178)),
+                    icu_training_load=run_load,
                 )
             )
 
-        # Badminton on Sun afternoon every other week
-        if dow == 6 and offset % 14 == 0:
-            bad_dt = datetime.combine(cur_date, dt_time(hour=16, minute=30))
-            bad_load = 32.0
+        # 4. Badminton Match Play on Wed evening & Sun afternoon
+        if dow == 2 or (dow == 6 and offset % 2 == 0):
+            bad_dt = datetime.combine(cur_date, dt_time(hour=19, minute=0))
+            bad_load = float(rng.randint(36, 50))
             daily_load += bad_load
             all_activities.append(
                 ActivityRecord(
-                    activity_id=f"mock_badminton_{cur_date.strftime('%Y%m%d')}",
+                    activity_id=f"demo_badminton_{cur_date.strftime('%Y%m%d')}",
                     start_date_local=bad_dt,
                     activity_date=cur_date,
                     type="Badminton",
-                    name="Afternoon Badminton",
-                    moving_time_sec=2700.0,
+                    name="Club Badminton Session",
+                    moving_time_sec=float(rng.randint(3000, 4200)),
                     distance_m=None,
-                    calories=310.0,
-                    avg_hr=144.0,
-                    max_hr=178.0,
+                    calories=float(rng.randint(360, 490)),
+                    avg_hr=float(rng.randint(142, 152)),
+                    max_hr=float(rng.randint(174, 184)),
                     icu_training_load=bad_load,
                 )
             )
 
-        # Pool Swim on Mon, Wed (every 2w) & Fri with realistic phantom & split-pair glitches
-        if dow in (0, 4) or (dow == 2 and offset % 14 == 0):
-            swim_dt = datetime.combine(cur_date, dt_time(hour=17, minute=30))
+        # 5. Endurance Cycling on Sunday morning
+        if dow == 6:
+            ride_dt = datetime.combine(cur_date, dt_time(hour=7, minute=0))
+            ride_dist = float(rng.randint(16000, 26000))
+            ride_load = float(rng.randint(28, 40))
+            daily_load += ride_load
+            all_activities.append(
+                ActivityRecord(
+                    activity_id=f"demo_ride_{cur_date.strftime('%Y%m%d')}",
+                    start_date_local=ride_dt,
+                    activity_date=cur_date,
+                    type="Ride",
+                    name="Endurance Road Ride",
+                    moving_time_sec=float(rng.randint(2400, 3900)),
+                    distance_m=ride_dist,
+                    calories=float(rng.randint(290, 430)),
+                    avg_hr=float(rng.randint(130, 140)),
+                    max_hr=float(rng.randint(154, 165)),
+                    icu_training_load=ride_load,
+                )
+            )
+
+        # 6. Metabolic HIIT finisher once a week (Thursday morning)
+        if dow == 3:
+            hiit_dt = datetime.combine(cur_date, dt_time(hour=7, minute=10))
+            hiit_load = float(rng.randint(22, 30))
+            daily_load += hiit_load
+            all_activities.append(
+                ActivityRecord(
+                    activity_id=f"demo_hiit_{cur_date.strftime('%Y%m%d')}",
+                    start_date_local=hiit_dt,
+                    activity_date=cur_date,
+                    type="HighIntensityIntervalTraining",
+                    name="Metabolic HIIT Circuit",
+                    moving_time_sec=float(rng.randint(1400, 1800)),
+                    distance_m=None,
+                    calories=float(rng.randint(210, 275)),
+                    avg_hr=float(rng.randint(140, 149)),
+                    max_hr=float(rng.randint(170, 179)),
+                    icu_training_load=hiit_load,
+                )
+            )
+
+        # 7. Sparse, optional Cross-Training Pool Swim (~3 historical sessions across 70 days)
+        if include_swims and offset in {14, 38, total_days - 4}:
+            swim_dt = datetime.combine(cur_date, dt_time(hour=18, minute=0))
             swim_id = f"demo_swim_{cur_date.strftime('%Y%m%d')}"
             laps: list[RawSwimLap] = []
             lap_seq = 1
-            target_valid_laps = rng.choice([32, 36, 40, 44])
+            target_valid_laps = 36 if offset == 14 else 40
 
             for i in range(target_valid_laps):
-                # Inject a realistic mid-pool split-lap pair on some sessions
-                if i == 18 and offset % 3 == 0:
+                if i == 18:
                     laps.append(
                         RawSwimLap(
                             lap_index=lap_seq,
@@ -200,15 +246,14 @@ def generate_mock_dataset(
                         start_time=swim_dt + timedelta(seconds=i * 31),
                         is_active=True,
                         distance_m=25.0,
-                        duration_sec=round(rng.uniform(29.0, 33.5), 1),
+                        duration_sec=round(rng.uniform(29.0, 33.0), 1),
                         strokes=rng.randint(6, 7),
                         stroke_type="breaststroke",
                     )
                 )
                 lap_seq += 1
 
-                # Inject short turn sensor glitch on ~half of sessions
-                if i == 11 and offset % 2 == 0:
+                if i == 10:
                     laps.append(
                         RawSwimLap(
                             lap_index=lap_seq,
@@ -223,51 +268,30 @@ def generate_mock_dataset(
 
             cleaned = debugger.clean_session(
                 activity_id=swim_id,
-                name="Pool Swim 25m",
+                name="Recovery Cross-Training Swim",
                 start_time=swim_dt,
                 laps=laps,
                 pool_length_m=25.0,
-                avg_hr_bpm=float(rng.randint(124, 136)),
-                max_hr_bpm=float(rng.randint(140, 152)),
-                training_load=float(rng.randint(11, 18)),
+                avg_hr_bpm=126.0,
+                max_hr_bpm=142.0,
+                training_load=14.0,
                 data_source="mock",
             )
             swim_sessions.append(cleaned)
-            daily_load += cleaned.training_load or 12.0
+            daily_load += 14.0
             all_activities.append(
                 ActivityRecord(
                     activity_id=swim_id,
                     start_date_local=swim_dt,
                     activity_date=cur_date,
                     type="Swim",
-                    name="Pool Swim 25m",
+                    name="Recovery Cross-Training Swim",
                     moving_time_sec=cleaned.true_moving_time_sec,
                     distance_m=cleaned.true_distance_m,
                     calories=float(round(cleaned.true_distance_m * 0.21)),
                     avg_hr=cleaned.avg_hr_bpm,
                     max_hr=cleaned.max_hr_bpm,
-                    icu_training_load=cleaned.training_load,
-                )
-            )
-
-        # Evening Ride twice a week
-        if dow in (2, 6):
-            ride_dt = datetime.combine(cur_date, dt_time(hour=18, minute=30))
-            ride_load = 14.0
-            daily_load += ride_load
-            all_activities.append(
-                ActivityRecord(
-                    activity_id=f"demo_ride_{cur_date.strftime('%Y%m%d')}",
-                    start_date_local=ride_dt,
-                    activity_date=cur_date,
-                    type="Ride",
-                    name="Evening Ride",
-                    moving_time_sec=float(rng.randint(1500, 2400)),
-                    distance_m=float(rng.randint(9500, 15500)),
-                    calories=float(rng.randint(160, 260)),
-                    avg_hr=126.0,
-                    max_hr=148.0,
-                    icu_training_load=ride_load,
+                    icu_training_load=14.0,
                 )
             )
 
@@ -277,11 +301,11 @@ def generate_mock_dataset(
         wellness_list.append(
             Wellness(
                 date=cur_date,
-                rhr_bpm=round(max(42.0, rng.gauss(rhr_base, 1.3)), 0),
+                rhr_bpm=round(max(43.0, rng.gauss(rhr_base, 1.2)), 0),
                 sleep_total_min=sleep_total,
                 sleep_score=sleep_score,
                 sleep_quality=sleep_quality,
-                steps=rng.randint(5200, 10800),
+                steps=rng.randint(6200, 11800),
                 vo2max=vo2_est,
                 weight_kg=weight_est,
                 ctl=ctl_val,

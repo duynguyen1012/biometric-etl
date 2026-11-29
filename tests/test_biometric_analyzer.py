@@ -219,11 +219,14 @@ def test_multisport_wow_mom_and_markdown_modes() -> None:
     assert snap_normal.biometric_baselines["steps"].wow_delta_abs == pytest.approx(1000.0)
 
     md_normal = render_markdown_report(snap_normal)
+    assert "Weekly Biometric & Multi-Sport Snapshot" in md_normal
     assert "`IS_FIRST_MONDAY_OF_MONTH`:** `False`" in md_normal
     assert "Tóm Tắt Xu Hướng Toàn Tháng" in md_normal
+    assert "### 3.1. Nhật Ký Các Buổi Tập Nổi Bật Trong Tuần" in md_normal
+    assert "### 3.2. Phụ Lục Kiểm Toán Dữ Liệu Cảm Biến Bơi Lội" in md_normal
     assert "| **HRV (rMSSD)** |" not in md_normal
 
-    # 2. Forced Monthly mode (--include-monthly -> full Section 5.1, 5.2, 5.3)
+    # 2. Forced Monthly mode (--include-monthly -> full Section 4.1, 4.2, 4.3)
     snap_monthly = analyzer.build_weekly_snapshot(
         wellness,
         [cleaned_swim],
@@ -234,8 +237,79 @@ def test_multisport_wow_mom_and_markdown_modes() -> None:
     assert snap_monthly.is_first_monday_of_month is True
     md_monthly = render_markdown_report(snap_monthly)
     assert "`IS_FIRST_MONDAY_OF_MONTH`:** `True`" in md_monthly
-    assert "### 5.1. Sinh Trắc Học & Giấc Ngủ Toàn Tháng (MoM)" in md_monthly
-    assert "### 5.2. Vận Động Đa Môn Toàn Tháng (MoM)" in md_monthly
+    assert "### 4.1. Sinh Trắc Học & Giấc Ngủ Toàn Tháng (MoM)" in md_monthly
+    assert "### 4.2. Vận Động Đa Môn Toàn Tháng (MoM)" in md_monthly
+
+
+def test_zero_swim_sessions_completely_hides_swim_sections_and_prompts() -> None:
+    """When 0 swim sessions occur in the period, report hides all swim sub-sections & prompt references."""
+    analyzer = BiometricAnalyzer()
+    as_of = date(2026, 11, 29)
+    wellness = _make_huawei_wellness_series(as_of, days=65)
+    non_swim_activities = [
+        ActivityRecord(
+            activity_id="ns_gym_1",
+            start_date_local=datetime(2026, 11, 28, 17, 30),
+            activity_date=date(2026, 11, 28),
+            type="Workout",
+            name="Strength & Conditioning",
+            moving_time_sec=3600.0,
+            calories=280.0,
+            avg_hr=118.0,
+            max_hr=152.0,
+            icu_training_load=24.0,
+        ),
+        ActivityRecord(
+            activity_id="ns_bad_1",
+            start_date_local=datetime(2026, 11, 26, 19, 0),
+            activity_date=date(2026, 11, 26),
+            type="Badminton",
+            name="Evening Badminton",
+            moving_time_sec=3300.0,
+            calories=410.0,
+            avg_hr=146.0,
+            max_hr=179.0,
+            icu_training_load=42.0,
+        ),
+        ActivityRecord(
+            activity_id="ns_run_1",
+            start_date_local=datetime(2026, 11, 24, 6, 15),
+            activity_date=date(2026, 11, 24),
+            type="Run",
+            name="Morning Run",
+            moving_time_sec=2100.0,
+            distance_m=6200.0,
+            calories=390.0,
+            avg_hr=151.0,
+            max_hr=173.0,
+            icu_training_load=36.0,
+        ),
+    ]
+
+    for include_monthly in (False, True):
+        snap = analyzer.build_weekly_snapshot(
+            wellness,
+            [],  # Zero swim sessions!
+            as_of_date=as_of,
+            activities=non_swim_activities,
+            force_include_monthly=include_monthly,
+        )
+        assert snap.swim_summary_7d.sessions_count == 0
+        assert len(snap.highlighted_activities_7d) == 3
+        total_share = sum(r.load_share_pct for r in snap.multisport_wow.by_sport)
+        assert total_share == pytest.approx(100.0, abs=0.3)
+
+        md = render_markdown_report(snap)
+        assert "### 3.1. Nhật Ký Các Buổi Tập Nổi Bật Trong Tuần" in md
+        assert "Evening Badminton" in md
+        assert "Strength & Conditioning" in md
+        # Verify complete absence of any swim audit tables, SWOLF, or swim mentions in prompts
+        lowered = md.lower()
+        assert "bơi" not in lowered
+        assert "swolf" not in lowered
+        assert "vòng ảo" not in lowered
+        assert "3.2." not in md
+        assert "4.3." not in md
 
 
 def test_recovery_status_red_flag_and_strained() -> None:

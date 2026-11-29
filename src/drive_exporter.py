@@ -14,7 +14,7 @@ from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaFileUpload
 
 from src.config import Settings
-from src.models import MultiSportPeriodComparison, WeeklySnapshot
+from src.models import ActivityRecord, MultiSportPeriodComparison, WeeklySnapshot
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +52,16 @@ def _fmt_hours_mins(minutes: float) -> str:
     return f"{m}p"
 
 
+def _fmt_hr_pair(avg_hr: float | None, max_hr: float | None) -> str:
+    if avg_hr is None and max_hr is None:
+        return "—"
+    if avg_hr is not None and max_hr is not None:
+        return f"{avg_hr:.0f} / {max_hr:.0f} bpm"
+    if avg_hr is not None:
+        return f"{avg_hr:.0f} bpm"
+    return f"Max {max_hr:.0f} bpm"
+
+
 def _render_multisport_table(
     ms: MultiSportPeriodComparison, curr_col: str, prev_col: str
 ) -> list[str]:
@@ -62,20 +72,21 @@ def _render_multisport_table(
 
     lines.append(
         f"| Nhóm môn thể thao | Số buổi ({curr_col} / {prev_col}) | "
-        f"Thời lượng ({curr_col} / Δ%) | Cự ly ({curr_col}) | "
-        f"Calo tiêu hao ({curr_col} / Δ%) | Tải ICU Load ({curr_col} / Δ%) | HR TB |"
+        f"Thời lượng ({curr_col} / Δ%) | Tỷ trọng tải | Cự ly ({curr_col}) | "
+        f"Calo ({curr_col} / Δ%) | Tải ICU Load ({curr_col} / Δ%) | HR TB / Max |"
     )
-    lines.append("| :--- | :---: | :---: | :---: | :---: | :---: | :---: |")
+    lines.append("| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |")
 
     for row in ms.by_sport:
         dur_cell = f"{_fmt_hours_mins(row.duration_min_curr)} ({_fmt_signed(row.duration_delta_pct, 1, '%')})"
+        share_cell = f"{row.load_share_pct:.1f}%"
         dist_cell = f"{row.distance_km_curr:.2f} km" if row.distance_km_curr > 0 else "—"
         cal_cell = f"{row.calories_curr:,.0f} kcal ({_fmt_signed(row.calories_delta_pct, 1, '%')})"
         load_cell = f"{row.load_curr:.0f} ({_fmt_signed(row.load_delta_pct, 1, '%')})"
-        hr_cell = f"{row.avg_hr_curr:.0f} bpm" if row.avg_hr_curr is not None else "—"
+        hr_cell = _fmt_hr_pair(row.avg_hr_curr, row.max_hr_curr)
         lines.append(
             f"| **{row.sport_group}** | {row.sessions_curr} / {row.sessions_prev} "
-            f"| {dur_cell} | {dist_cell} | {cal_cell} | {load_cell} | {hr_cell} |"
+            f"| {dur_cell} | {share_cell} | {dist_cell} | {cal_cell} | {load_cell} | {hr_cell} |"
         )
 
     tot_dist_km = sum(r.distance_km_curr for r in ms.by_sport)
@@ -94,15 +105,44 @@ def _render_multisport_table(
     lines.append(
         f"| **TỔNG CỘNG ĐA MÔN** | **{ms.sessions_curr}** / {ms.sessions_prev} "
         f"({_fmt_signed(float(ms.sessions_delta), 0)} buổi) | {tot_dur_cell} "
-        f"| **{tot_dist_km:.2f} km** | {tot_cal_cell} | {tot_load_cell} | — |"
+        f"| **100%** | **{tot_dist_km:.2f} km** | {tot_cal_cell} | {tot_load_cell} | — |"
     )
     return lines
 
 
-def render_markdown_report(snapshot: WeeklySnapshot) -> str:
-    """Render holistic Health, Multi-Sport WoW/MoM, and compact Swim Debug Markdown report."""
+def _render_highlighted_workouts(activities: list[ActivityRecord]) -> list[str]:
     lines: list[str] = []
-    lines.append("# Báo Cáo Sức Khỏe Tổng Quan, Đa Môn & Sinh Trắc Học Cá Nhân")
+    if not activities:
+        return lines
+
+    lines.append("### 3.1. Nhật Ký Các Buổi Tập Nổi Bật Trong Tuần")
+    lines.append("")
+    lines.append(
+        "| Thời điểm | Nhóm môn | Tên buổi tập | Thời lượng | Cự ly | Calo | HR TB / Max | ICU Load |"
+    )
+    lines.append("| :---: | :--- | :--- | :---: | :---: | :---: | :---: | :---: |")
+
+    for act in activities:
+        dt_str = act.start_date_local.strftime("%Y-%m-%d %H:%M")
+        dur_str = _fmt_hours_mins(act.moving_time_sec / 60.0)
+        dist_str = f"{act.distance_m / 1000.0:.2f} km" if act.distance_m and act.distance_m > 0 else "—"
+        cal_str = f"{act.calories:,.0f} kcal" if act.calories is not None else "—"
+        hr_str = _fmt_hr_pair(act.avg_hr, act.max_hr)
+        load_str = f"**{act.icu_training_load:.0f}**" if act.icu_training_load is not None else "—"
+        lines.append(
+            f"| `{dt_str}` | {act.sport_group} | {act.name} | {dur_str} "
+            f"| {dist_str} | {cal_str} | {hr_str} | {load_str} |"
+        )
+    lines.append("")
+    return lines
+
+
+def render_markdown_report(snapshot: WeeklySnapshot) -> str:
+    """Render holistic Biometric & Multi-Sport Snapshot (with conditional Swim Audit)."""
+    lines: list[str] = []
+    lines.append(
+        "# Báo Cáo Sức Khỏe Tổng Quan & Tập Luyện Đa Môn (Weekly Biometric & Multi-Sport Snapshot)"
+    )
     lines.append("")
     lines.append(
         f"- **`AS_OF_DATE` (`{snapshot.timezone_name}`):** `{snapshot.as_of_date.isoformat()}`"
@@ -141,7 +181,7 @@ def render_markdown_report(snapshot: WeeklySnapshot) -> str:
     tl = snapshot.training_load
     if tl.latest_ctl is not None or tl.latest_atl is not None:
         lines.append(
-            f"- **Tải tập luyện đa môn (Banister Load):** "
+            f"- **Mô hình tải tập Banister:** "
             f"Fitness `CTL = {_fmt_num(tl.latest_ctl, 1)}` | "
             f"Fatigue `ATL = {_fmt_num(tl.latest_atl, 1)}` | "
             f"Form `TSB = {_fmt_signed(tl.latest_tsb, 1)}` | "
@@ -152,14 +192,17 @@ def render_markdown_report(snapshot: WeeklySnapshot) -> str:
         extra_phys.append(f"VO2Max ước tính: `{tl.latest_vo2max:.1f} ml/kg/phút`")
     if tl.latest_weight_kg is not None:
         extra_phys.append(f"Cân nặng gần nhất: `{tl.latest_weight_kg:.1f} kg`")
+    steps_comp = snapshot.biometric_baselines.get("steps")
+    if steps_comp and steps_comp.avg_7d is not None:
+        extra_phys.append(f"Bước chân TB 7d: `{steps_comp.avg_7d:,.0f} bước/ngày`")
     if extra_phys:
-        lines.append(f"- **Chỉ số thể chất hiện tại:** {' | '.join(extra_phys)}")
+        lines.append(f"- **Chỉ số thể chất & vận động nền:** {' | '.join(extra_phys)}")
 
     lines.append(f"- **Nhận định tổng hợp:** {snapshot.status_summary_vi}")
     lines.append("")
 
     if snapshot.wellness_7d:
-        lines.append("**Nhật ký Wellness 7 ngày gần nhất:**")
+        lines.append("**Nhật ký Sinh trắc học & Giấc ngủ 7 ngày gần nhất:**")
         lines.append("")
         has_hrv = any(w.hrv_ms is not None for w in snapshot.wellness_7d)
         has_spo2 = any(w.spo2_pct is not None for w in snapshot.wellness_7d)
@@ -226,16 +269,16 @@ def render_markdown_report(snapshot: WeeklySnapshot) -> str:
     lines.append("")
     if snapshot.unavailable_metrics:
         lines.append(
-            f"> _Ghi chú đồng bộ: Cổng Huawei Health → Intervals.icu hiện không xuất "
+            f"> _Ghi chú đồng bộ: Nguồn thiết bị hiện không xuất "
             f"{', '.join(f'`{m}`' for m in snapshot.unavailable_metrics)}; các trường rỗng đã được ẩn tự động._"
         )
         lines.append("")
 
     # =========================================================================
-    # MỤC 3: Tổng quan Vận động Đa môn (Tuần này vs Tuần trước - WoW)
+    # MỤC 3: Bức tranh Vận động Đa môn Chi tiết (WoW + Highlighted Sessions)
     # =========================================================================
     ms_w = snapshot.multisport_wow
-    lines.append("## 3. Tổng Quan Vận Động Đa Môn (Tuần Này vs Tuần Trước — WoW)")
+    lines.append("## 3. Bức Tranh Vận Động Đa Môn Chi Tiết (Tuần Này vs Tuần Trước — WoW)")
     lines.append("")
     lines.append(
         f"- **Số ngày có tập luyện:** `{ms_w.active_days_curr}/7 ngày` (Tuần trước: `{ms_w.active_days_prev}/7 ngày`) "
@@ -250,56 +293,46 @@ def render_markdown_report(snapshot: WeeklySnapshot) -> str:
     lines.extend(_render_multisport_table(ms_w, "7d", "Trước"))
     lines.append("")
 
-    # =========================================================================
-    # MỤC 4: Kiểm toán Bơi lội gọn nhẹ (Swim Debug Audit - 7 Ngày)
-    # =========================================================================
-    s7 = snapshot.swim_summary_7d
-    lines.append("## 4. Kiểm Toán Bơi Lội Gọn Nhẹ (Swim Debug Audit — 7 Ngày)")
-    lines.append("")
-    if not snapshot.swim_sessions_7d:
-        lines.append("_Không có buổi bơi bể nào trong 7 ngày gần nhất._")
-        lines.append("")
-    else:
-        lines.append(
-            f"- **Tổng kết tuần bơi:** `{s7.sessions_count} buổi` | Cự ly thực: **`{s7.true_total_distance_m:.0f} m`** "
-            f"(đồng hồ báo `{s7.raw_total_distance_m:.0f} m`, đã lọc `-{s7.phantom_distance_removed_m:.0f} m / {s7.phantom_laps_removed} vòng ảo`) "
-            f"| True Pace TB: **`{s7.avg_true_pace_per_100m_str}/100m`** | Strokes/25m: `{_fmt_num(s7.avg_true_strokes_per_25m, 1)}` "
-            f"| True SWOLF: **`{_fmt_num(s7.avg_true_swolf, 1)}`**"
-        )
-        lines.append("")
-        lines.append(
-            "| Thời điểm | Buổi bơi | Kiểu bơi | Raw → True (m) | Vòng ảo | True Pace (/100m) | Strokes/25m | SWOLF | HR TB | Ghi chú kiểm toán |"
-        )
-        lines.append("| :---: | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |")
+    # 3.1. Nhật ký các buổi tập nổi bật của MỌI môn trong tuần
+    lines.extend(_render_highlighted_workouts(snapshot.highlighted_activities_7d))
 
+    # 3.2. Tiểu mục ẩn có điều kiện: CHỈ hiển thị khi tuần hiện tại có >= 1 buổi bơi
+    s7 = snapshot.swim_summary_7d
+    has_swim_7d = s7.sessions_count > 0 and len(snapshot.swim_sessions_7d) > 0
+    if has_swim_7d:
+        lines.append("### 3.2. Phụ Lục Kiểm Toán Dữ Liệu Cảm Biến Bơi Lội (.FIT Sensor Audit)")
+        lines.append("")
+        lines.append(
+            f"- **Tóm tắt khử nhiễu (`{s7.sessions_count} buổi`):** Cự ly thực **`{s7.true_total_distance_m:.0f} m`** "
+            f"(đồng hồ báo `{s7.raw_total_distance_m:.0f} m`, đã lọc `-{s7.phantom_distance_removed_m:.0f} m / {s7.phantom_laps_removed} vòng ảo`) "
+            f"| True Pace TB: `{s7.avg_true_pace_per_100m_str}/100m` | True SWOLF: `{_fmt_num(s7.avg_true_swolf, 1)}`"
+        )
+        lines.append("")
+        lines.append(
+            "| Thời điểm | Tên buổi | Kiểu bơi | Raw → True (m) | Vòng ảo | True Pace | SWOLF | HR TB |"
+        )
+        lines.append("| :---: | :--- | :---: | :---: | :---: | :---: | :---: | :---: |")
         for sess in snapshot.swim_sessions_7d:
             dt_str = f"{sess.session_date.isoformat()} {sess.start_time.strftime('%H:%M')}"
             dist_cell = f"{sess.raw_distance_m:.0f} → **{sess.true_distance_m:.0f}m**"
-            phantom_cell = (
-                f"-{sess.phantom_laps_count} ({', '.join(f'#{p.lap_index}' for p in sess.phantom_laps)})"
-                if sess.phantom_laps
-                else "0"
-            )
-            short_note = (
-                sess.debug_notes[-1]
-                if len(sess.debug_notes) > 1
-                else (sess.debug_notes[0] if sess.debug_notes else "Ổn định")
-            )
+            phantom_cell = f"-{sess.phantom_laps_count}" if sess.phantom_laps else "0"
             lines.append(
                 f"| `{dt_str}` | {sess.name} | `{sess.primary_stroke}` | {dist_cell} "
                 f"| {phantom_cell} | **{sess.true_pace_per_100m_str}** "
-                f"| {_fmt_num(sess.true_strokes_per_25m, 1)} | **{_fmt_num(sess.true_swolf, 1)}** "
-                f"| {_fmt_num(sess.avg_hr_bpm, 0)} | {short_note} |"
+                f"| {_fmt_num(sess.true_swolf, 1)} | {_fmt_num(sess.avg_hr_bpm, 0)} |"
             )
         lines.append("")
 
     # =========================================================================
-    # MỤC 5: Xu hướng Sức khỏe Toàn tháng (Tháng này vs Tháng trước - MoM)
+    # MỤC 4: Xu hướng Sức khỏe Toàn tháng (Tháng này vs Tháng trước - MoM)
     # =========================================================================
     ms_m = snapshot.multisport_mom
+    sc_m = snapshot.swim_summary_curr_month
+    sp_m = snapshot.swim_summary_prev_month
+
     if snapshot.is_first_monday_of_month:
         lines.append(
-            f"## 5. Xu Hướng Sức Khỏe Toàn Tháng Đầy Đủ ({snapshot.month_curr_label} vs {snapshot.month_prev_label} — MoM)"
+            f"## 4. Xu Hướng Sức Khỏe Toàn Tháng Đầy Đủ ({snapshot.month_curr_label} vs {snapshot.month_prev_label} — MoM)"
         )
         lines.append("")
         lines.append(
@@ -307,7 +340,7 @@ def render_markdown_report(snapshot: WeeklySnapshot) -> str:
             "Xuất đầy đủ phân tích sinh trắc học và khối lượng vận động đa môn của toàn tháng."
         )
         lines.append("")
-        lines.append("### 5.1. Sinh Trắc Học & Giấc Ngủ Toàn Tháng (MoM)")
+        lines.append("### 4.1. Sinh Trắc Học & Giấc Ngủ Toàn Tháng (MoM)")
         lines.append("")
         lines.append(
             f"| Chỉ số | {snapshot.month_curr_label} | {snapshot.month_prev_label} | Thay đổi MoM | Số ngày | Đánh giá |"
@@ -323,7 +356,7 @@ def render_markdown_report(snapshot: WeeklySnapshot) -> str:
             )
         lines.append("")
 
-        lines.append("### 5.2. Vận Động Đa Môn Toàn Tháng (MoM)")
+        lines.append("### 4.2. Vận Động Đa Môn Toàn Tháng (MoM)")
         lines.append("")
         lines.extend(
             _render_multisport_table(
@@ -332,24 +365,23 @@ def render_markdown_report(snapshot: WeeklySnapshot) -> str:
         )
         lines.append("")
 
-        sc_m = snapshot.swim_summary_curr_month
-        sp_m = snapshot.swim_summary_prev_month
-        lines.append("### 5.3. Hiệu Suất Bơi Lội Đã Làm Sạch Toàn Tháng (MoM)")
-        lines.append("")
-        lines.append(
-            f"- **{snapshot.month_curr_label}:** `{sc_m.sessions_count} buổi` | True Distance: **`{sc_m.true_total_distance_m:.0f} m`** "
-            f"(đã lọc `-{sc_m.phantom_distance_removed_m:.0f} m`) | True Pace: **`{sc_m.avg_true_pace_per_100m_str}/100m`** "
-            f"| True SWOLF: **`{_fmt_num(sc_m.avg_true_swolf, 1)}`**"
-        )
-        lines.append(
-            f"- **{snapshot.month_prev_label}:** `{sp_m.sessions_count} buổi` | True Distance: `{sp_m.true_total_distance_m:.0f} m` "
-            f"(đã lọc `-{sp_m.phantom_distance_removed_m:.0f} m`) | True Pace: `{sp_m.avg_true_pace_per_100m_str}/100m` "
-            f"| True SWOLF: `{_fmt_num(sp_m.avg_true_swolf, 1)}`"
-        )
-        lines.append("")
+        if sc_m.sessions_count > 0:
+            lines.append("### 4.3. Ghi Chú Khử Nhiễu Cự Ly Bơi Toàn Tháng")
+            lines.append("")
+            lines.append(
+                f"- **{snapshot.month_curr_label}:** `{sc_m.sessions_count} buổi` | True Distance: **`{sc_m.true_total_distance_m:.0f} m`** "
+                f"(đã lọc `-{sc_m.phantom_distance_removed_m:.0f} m`) | True Pace: `{sc_m.avg_true_pace_per_100m_str}/100m` "
+                f"| True SWOLF: `{_fmt_num(sc_m.avg_true_swolf, 1)}`"
+            )
+            if sp_m.sessions_count > 0:
+                lines.append(
+                    f"- **{snapshot.month_prev_label}:** `{sp_m.sessions_count} buổi` | True Distance: `{sp_m.true_total_distance_m:.0f} m` "
+                    f"| True Pace: `{sp_m.avg_true_pace_per_100m_str}/100m` | True SWOLF: `{_fmt_num(sp_m.avg_true_swolf, 1)}`"
+                )
+            lines.append("")
     else:
         lines.append(
-            f"## 5. Tóm Tắt Xu Hướng Toàn Tháng ({snapshot.month_curr_label} vs {snapshot.month_prev_label} — MoM)"
+            f"## 4. Tóm Tắt Xu Hướng Toàn Tháng ({snapshot.month_curr_label} vs {snapshot.month_prev_label} — MoM)"
         )
         lines.append("")
         lines.append(
@@ -394,38 +426,53 @@ def render_markdown_report(snapshot: WeeklySnapshot) -> str:
             f"| {ms_m.load_prev:.0f} "
             f"| {_fmt_signed(ms_m.load_delta_pct, 1, '%')} |"
         )
-        sc_m = snapshot.swim_summary_curr_month
-        sp_m = snapshot.swim_summary_prev_month
-        lines.append(
-            f"| **Cự ly bơi thực tế (True Swim)** | **{sc_m.true_total_distance_m:.0f} m** (SWOLF {_fmt_num(sc_m.avg_true_swolf, 1)}) "
-            f"| {sp_m.true_total_distance_m:.0f} m (SWOLF {_fmt_num(sp_m.avg_true_swolf, 1)}) "
-            f"| {_fmt_signed(sc_m.true_total_distance_m - sp_m.true_total_distance_m, 0, ' m')} |"
-        )
+        if has_swim_7d and sc_m.sessions_count > 0:
+            lines.append(
+                f"| **Cự ly bơi thực tế** | **{sc_m.true_total_distance_m:.0f} m** (SWOLF {_fmt_num(sc_m.avg_true_swolf, 1)}) "
+                f"| {sp_m.true_total_distance_m:.0f} m "
+                f"| {_fmt_signed(sc_m.true_total_distance_m - sp_m.true_total_distance_m, 0, ' m')} |"
+            )
         lines.append("")
 
     # =========================================================================
-    # MỤC 6: Hướng dẫn dành cho Gemini Spark
+    # MỤC 5: Hướng dẫn dành cho Gemini Spark (Không nhắc bơi lội khi tuần có 0 buổi bơi)
     # =========================================================================
-    lines.append("## 6. Hướng Dẫn Phân Tích Dành Cho Gemini Spark (Monday Health Briefing)")
+    active_groups = [r.sport_group for r in ms_w.by_sport if r.sessions_curr > 0]
+    active_desc = (
+        ", ".join(active_groups)
+        if active_groups
+        else "các nhóm môn kháng lực, tim mạch và vận động hàng ngày"
+    )
+
+    lines.append("## 5. Hướng Dẫn Phân Tích Dành Cho Gemini Spark (Monday Health Briefing)")
     lines.append("")
     lines.append(
-        "1. **Góc nhìn Sức khỏe Tổng thể & Cân bằng Đa môn:** Đánh giá sự phối hợp tải giữa các nhóm môn "
-        "(Gym/Workout kháng lực, HIIT, Cầu lông, Đạp xe, Bơi lội, Đi bộ) trong Mục 3 so với tuần trước (WoW) "
-        "và tác động lên RHR, Giấc ngủ & Form (`TSB`)."
+        f"1. **Đánh giá Phục hồi Thần kinh Tự chủ & Giấc ngủ:** Đối chiếu điểm sẵn sàng `{snapshot.recovery_score}/100` "
+        f"(`{snapshot.recovery_status.value}`), biến thiên `RHR`, thời lượng/điểm giấc ngủ và chỉ số `TSB / ACWR` "
+        "với đường nền 30 ngày để xác định mức độ thích nghi sinh lý."
     )
     lines.append(
-        "2. **Chất lượng Bơi lội (Swim Debug):** Dùng số liệu đã khử vòng ảo ở Mục 4 (`True Distance`, `True Pace`, `True SWOLF`) "
-        "để nhận xét độ ổn định kỹ thuật bơi ếch trong vai trò môn bổ trợ tim mạch & phục hồi khớp."
+        f"2. **Cân bằng Tải Tập Luyện Đa Môn ({active_desc}):** Phân tích tỷ trọng thời lượng, calo tiêu hao, "
+        "cường độ nhịp tim (`HR TB / Max`) và sự cân đối giữa sức bền tim mạch (Cardio) với sức mạnh kháng lực (Resistance) "
+        "so với tuần trước (`WoW`)."
     )
+    bullet_idx = 3
+    if has_swim_7d:
+        lines.append(
+            f"{bullet_idx}. **Đối chiếu Cự ly Bơi Đã Khử Nhiễu:** Sử dụng số liệu thực sau lọc vòng ảo ở Mục 3.2 "
+            "khi tính khối lượng vận động dưới nước."
+        )
+        bullet_idx += 1
+
     if snapshot.is_first_monday_of_month:
         lines.append(
-            "3. **Tổng kết Chiến lược Đầu Tháng (`IS_FIRST_MONDAY_OF_MONTH = True`):** Dựa vào Mục 5 để tổng kết bức tranh "
-            f"toàn diện của {snapshot.month_curr_label} so với {snapshot.month_prev_label} và đề xuất mục tiêu tháng mới."
+            f"{bullet_idx}. **Tổng kết Chiến lược Đầu Tháng (`IS_FIRST_MONDAY_OF_MONTH = True`):** Dựa vào Mục 4 để tổng kết "
+            f"toàn diện {snapshot.month_curr_label} so với {snapshot.month_prev_label} và đề xuất mục tiêu thể lực cho tháng mới."
         )
     else:
         lines.append(
-            f"3. **Khuyến nghị Tuần tới:** Đề xuất phân bổ buổi tập đa môn và giấc ngủ dựa trên trạng thái "
-            f"`{snapshot.recovery_status.value}` (`{snapshot.recovery_score}/100`)."
+            f"{bullet_idx}. **Khuyến nghị Điều chỉnh Tuần tới:** Đề xuất lịch phân bổ buổi tập, cường độ mục tiêu và chiến lược "
+            f"ngủ hồi phục phù hợp với trạng thái `{snapshot.recovery_status.value}`."
         )
     lines.append("")
     return "\n".join(lines)

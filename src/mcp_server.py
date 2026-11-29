@@ -1,4 +1,4 @@
-"""Model Context Protocol (MCP) Server exposing cleaned biometric & multi-sport analytics via FastMCP."""
+"""Model Context Protocol (MCP) Server exposing holistic biometric & multi-sport analytics via FastMCP."""
 
 from __future__ import annotations
 
@@ -70,11 +70,11 @@ def create_mcp_server(settings: Settings | None = None) -> FastMCP:
     cfg = settings or get_settings()
 
     mcp = FastMCP(
-        name="Personal Biometric & Swim Debug MCP",
+        name="Personal Biometric & Multi-Sport Analytics MCP",
         instructions=(
-            "Provides cleaned biometric readiness (RHR, Sleep, CTL/ATL/TSB), "
-            "multi-sport workload comparisons (WoW/MoM), and phantom-free pool swim "
-            "telemetry from the athlete's SQLite warehouse."
+            "Provides holistic physiological readiness (RHR, Sleep, Banister CTL/ATL/TSB/ACWR), "
+            "multi-sport workout telemetry (Strength, Badminton, Running, Cycling, HIIT, Walking), "
+            "rolling WoW/MoM comparisons, and optional .FIT pool-swim sensor audit from SQLite."
         ),
     )
 
@@ -148,7 +148,7 @@ def create_mcp_server(settings: Settings | None = None) -> FastMCP:
 
     @mcp.tool()
     def get_multisport_breakdown(days: int = 7) -> dict[str, Any]:
-        """Aggregate multi-sport sessions, duration, distance, calories, and training load vs prior period.
+        """Aggregate multi-sport sessions, duration, distance, calories, load share %, and HR vs prior period.
 
         Args:
             days: Size of comparison window in days (default 7 for Week-over-Week, 30 for Month-over-Month).
@@ -189,11 +189,59 @@ def create_mcp_server(settings: Settings | None = None) -> FastMCP:
         }
 
     @mcp.tool()
-    def get_cleaned_swim_audit(limit: int = 10) -> list[dict[str, Any]]:
-        """Return recent pool swim sessions after phantom-lap removal and mid-pool split merging.
+    def get_recent_activities(
+        sport_type: str | None = None,
+        days: int = 14,
+        limit: int = 15,
+    ) -> list[dict[str, Any]]:
+        """Query individual workout sessions across any sport (Workout/Gym, Badminton, HIIT, Run, Ride, Walk).
 
         Args:
-            limit: Maximum number of recent swim sessions to return (newest first, default 10).
+            sport_type: Optional case-insensitive filter (e.g., 'Badminton', 'Workout', 'Run', 'Ride', 'HIIT', 'Walk').
+            days: Trailing window in days from the latest recorded date (default 14, clamped 1..180).
+            limit: Maximum number of workouts to return, newest first (default 15, clamped 1..100).
+        """
+        safe_days = max(1, min(int(days), 180))
+        safe_limit = max(1, min(int(limit), 100))
+        storage = _get_storage()
+        anchor_date = storage.get_latest_recorded_date() or current_date_vn()
+        start_date = anchor_date - timedelta(days=safe_days - 1)
+
+        records = storage.get_recent_activities(
+            sport_type=sport_type,
+            start_date=start_date,
+            end_date=anchor_date,
+            limit=safe_limit,
+        )
+        cleaned_swim_distances = storage.get_existing_swim_distances()
+
+        items: list[dict[str, Any]] = []
+        for rec in records:
+            dist_m = cleaned_swim_distances.get(rec.activity_id, rec.distance_m)
+            items.append(
+                {
+                    "activity_id": rec.activity_id,
+                    "activity_date": rec.activity_date.isoformat(),
+                    "start_date_local": rec.start_date_local.isoformat(),
+                    "type": rec.type,
+                    "sport_group": rec.sport_group,
+                    "name": rec.name,
+                    "duration_min": round(rec.moving_time_sec / 60.0, 1),
+                    "distance_km": round(dist_m / 1000.0, 2) if dist_m and dist_m > 0 else None,
+                    "calories": rec.calories,
+                    "avg_hr": rec.avg_hr,
+                    "max_hr": rec.max_hr,
+                    "icu_training_load": rec.icu_training_load,
+                }
+            )
+        return items
+
+    @mcp.tool()
+    def get_cleaned_swim_audit(limit: int = 10) -> list[dict[str, Any]]:
+        """Auxiliary tool: return historical pool swim sessions after .FIT phantom-lap denoising.
+
+        Args:
+            limit: Maximum number of historical swim sessions to return (newest first, default 10).
         """
         safe_limit = max(1, min(int(limit), 100))
         storage = _get_storage()
@@ -247,7 +295,7 @@ def create_mcp_server(settings: Settings | None = None) -> FastMCP:
         days: int = 14,
         force_refresh_swim: bool = False,
     ) -> dict[str, Any]:
-        """Pull latest Wellness, Multi-Sport, and Swim .fit data from Intervals.icu into SQLite.
+        """Pull latest Wellness and Multi-Sport workouts from Intervals.icu into SQLite.
 
         Automatically blocks execution with a descriptive message if running in mock mode or
         if Intervals.icu API credentials are missing.
@@ -293,7 +341,7 @@ def create_mcp_server(settings: Settings | None = None) -> FastMCP:
             "recovery_status": snapshot.recovery_status.value,
             "readiness_score": snapshot.recovery_score,
             "multisport_sessions_7d": snapshot.multisport_wow.sessions_curr,
-            "true_swim_distance_7d_m": snapshot.swim_summary_7d.true_total_distance_m,
+            "multisport_calories_7d": snapshot.multisport_wow.calories_curr,
         }
 
     def _compute_snapshot(include_monthly: bool = False) -> WeeklySnapshot:
@@ -314,7 +362,7 @@ def create_mcp_server(settings: Settings | None = None) -> FastMCP:
     @mcp.resource(
         "biometric://reports/latest-markdown",
         name="latest_biometric_markdown_report",
-        description="Latest cleaned weekly biometric, multi-sport WoW/MoM, and swim audit report in Markdown.",
+        description="Latest holistic weekly biometric & multi-sport WoW/MoM report in Markdown.",
         mime_type="text/markdown",
     )
     def resource_latest_markdown() -> str:
@@ -325,7 +373,7 @@ def create_mcp_server(settings: Settings | None = None) -> FastMCP:
     @mcp.resource(
         "biometric://reports/latest-json",
         name="latest_biometric_json_snapshot",
-        description="Latest structured WeeklySnapshot JSON containing readiness, WoW/MoM baselines, and denoised swims.",
+        description="Latest structured WeeklySnapshot JSON containing readiness, WoW/MoM baselines, and multi-sport load.",
         mime_type="application/json",
     )
     def resource_latest_json() -> str:
@@ -335,45 +383,55 @@ def create_mcp_server(settings: Settings | None = None) -> FastMCP:
 
     @mcp.prompt(
         name="weekly_coaching_briefing",
-        description="Evidence-based weekly sports-science coaching briefing grounded in readiness, TSB, and WoW/MoM load.",
+        description="Evidence-based weekly sports-science coaching briefing grounded in readiness, TSB, and multi-sport WoW/MoM load.",
     )
-    def weekly_coaching_briefing(focus_goal: str = "endurance_and_recovery") -> str:
+    def weekly_coaching_briefing(focus_goal: str = "holistic_fitness_and_recovery") -> str:
         """Build a structured coaching prompt pre-loaded with key readiness & workload context."""
         snapshot = _compute_snapshot(include_monthly=False)
         tl = snapshot.training_load
         ms = snapshot.multisport_wow
         return (
-            f"You are an elite endurance & strength performance physiologist reviewing cleaned athlete telemetry "
+            f"You are an elite hybrid endurance & strength performance physiologist reviewing cleaned athlete telemetry "
             f"as of {snapshot.as_of_date.isoformat()} (goal focus: {focus_goal}).\n\n"
             f"Current Snapshot Summary:\n"
             f"- Recovery Status: {snapshot.recovery_status.value} (Readiness {snapshot.recovery_score}/100)\n"
             f"- Banister Load: CTL={tl.latest_ctl}, ATL={tl.latest_atl}, TSB={tl.latest_tsb}, ACWR={tl.latest_acwr}\n"
-            f"- 7-Day Multi-Sport Volume: {ms.sessions_curr} sessions, {ms.duration_min_curr:.0f} min, "
-            f"{ms.calories_curr:.0f} kcal, ICU Load {ms.load_curr:.0f} (vs {ms.load_prev:.0f} prior week)\n\n"
+            f"- 7-Day Multi-Sport Volume: {ms.sessions_curr} sessions across {ms.active_days_curr}/7 active days, "
+            f"{ms.duration_min_curr:.0f} min, {ms.calories_curr:.0f} kcal, ICU Load {ms.load_curr:.0f} "
+            f"(vs {ms.load_prev:.0f} prior week)\n\n"
             f"Tasks:\n"
-            f"1. Call `get_recovery_and_wellness_summary` and `get_multisport_breakdown` if deeper daily breakdowns are needed.\n"
+            f"1. Call `get_recovery_and_wellness_summary` and `get_multisport_breakdown` for detailed daily & modality metrics.\n"
             f"2. Diagnose autonomic recovery (RHR vs 30-day rolling baseline, sleep duration & score, TSB form).\n"
-            f"3. Recommend concrete intensity adjustments across pool swimming, strength/HIIT, and aerobic rides for the next 7 days."
+            f"3. Recommend concrete intensity & volume adjustments across strength, cardio, and racket/HIIT sessions for the next 7 days."
         )
 
     @mcp.prompt(
-        name="swim_technique_audit",
-        description="Biomechanical audit of 25m pool swim sessions after .FIT phantom-lap filtering and split-pair merging.",
+        name="multisport_training_and_recovery_audit",
+        description="Audit multi-sport training balance (cardio vs resistance vs high-intensity) and overtraining risk (ACWR/TSB).",
     )
-    def swim_technique_audit(target_pace_per_100m: str = "02:00") -> str:
-        """Build a swim technique & sensor-audit prompt targeting a specific /100m pace."""
-        sw7 = _compute_snapshot(include_monthly=False).swim_summary_7d
+    def multisport_training_and_recovery_audit(
+        training_focus: str = "cardio_vs_strength_balance",
+    ) -> str:
+        """Build a multi-sport workload distribution and injury/overtraining prevention prompt."""
+        snapshot = _compute_snapshot(include_monthly=True)
+        tl = snapshot.training_load
+        ms_w = snapshot.multisport_wow
+        modality_lines = ", ".join(
+            f"{r.sport_group}: {r.sessions_curr}x ({r.load_share_pct:.0f}% load)"
+            for r in ms_w.by_sport
+            if r.sessions_curr > 0
+        ) or "No active modalities in current 7d window"
         return (
-            f"You are a competitive swimming biomechanics analyst auditing 25m pool telemetry "
-            f"(target pace: {target_pace_per_100m}/100m).\n\n"
-            f"7-Day Cleaned Swim Summary:\n"
-            f"- Sessions: {sw7.sessions_count} | True Distance: {sw7.true_total_distance_m:.0f}m "
-            f"(filtered -{sw7.phantom_distance_removed_m:.0f}m across {sw7.phantom_laps_removed} phantom laps)\n"
-            f"- Avg True Pace: {sw7.avg_true_pace_per_100m_str}/100m | Avg True SWOLF: {sw7.avg_true_swolf}\n\n"
+            f"You are a multi-sport workload & recovery analyst auditing training polarization and overload risk "
+            f"(audit focus: {training_focus}).\n\n"
+            f"Current Workload & Recovery Context ({snapshot.as_of_date.isoformat()}):\n"
+            f"- Readiness: {snapshot.recovery_score}/100 ({snapshot.recovery_status.value}) | Flags: {snapshot.status_flags}\n"
+            f"- Acute:Chronic Workload Ratio (ACWR): {tl.latest_acwr} | CTL: {tl.latest_ctl} | ATL: {tl.latest_atl} | TSB: {tl.latest_tsb}\n"
+            f"- 7d Modality Breakdown: {modality_lines}\n\n"
             f"Tasks:\n"
-            f"1. Call `get_cleaned_swim_audit(limit=10)` to inspect per-session stroke count/25m, SWOLF, and anomaly logs.\n"
-            f"2. Distinguish watch accelerometer artifacts (`MID_POOL_SPLIT_PAIR`, `DURATION_TOO_SHORT`) from real pacing fatigue.\n"
-            f"3. Provide 3 actionable drills to improve stroke distance-per-cycle and lower 25m SWOLF toward {target_pace_per_100m}/100m."
+            f"1. Call `get_recent_activities(days=14, limit=20)` and `get_multisport_breakdown(days=30)` to inspect session-level HR intensity and monthly load progression.\n"
+            f"2. Evaluate the balance between resistance training (Gym/Workout), aerobic base (Run/Ride/Walk), and high-intensity glycolytic stress (Badminton/HIIT).\n"
+            f"3. Flag any ACWR spike (>1.5) or consecutive high-HR days, and prescribe an optimal weekly microcycle."
         )
 
     return mcp
@@ -410,25 +468,25 @@ def create_mcp_http_app(
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="biometric-mcp-server",
-        description="Personal Biometric & Swim Debug MCP Server (stdio / streamable-http / sse)",
+        description="Personal Biometric & Multi-Sport Analytics MCP Server (stdio / streamable-http / sse)",
     )
     parser.add_argument(
         "--transport",
         choices=("stdio", "streamable-http", "sse", "http"),
         default="stdio",
-        help="Giao thức truyền tải MCP (mặc định: stdio).",
+        help="MCP transport protocol (default: stdio).",
     )
     parser.add_argument(
         "--host",
         type=str,
         default=None,
-        help="Địa chỉ bind khi chạy HTTP/SSE (mặc định từ MCP_HOST).",
+        help="Bind host for HTTP/SSE mode (defaults to MCP_HOST).",
     )
     parser.add_argument(
         "--port",
         type=int,
         default=None,
-        help="Cổng lắng nghe khi chạy HTTP/SSE (mặc định từ MCP_PORT=8080).",
+        help="Bind port for HTTP/SSE mode (defaults to MCP_PORT=8080).",
     )
     return parser.parse_args(argv)
 
@@ -451,7 +509,7 @@ def main(argv: list[str] | None = None) -> int:
     port = args.port or settings.mcp_port
     http_app = create_mcp_http_app(settings=settings, transport=args.transport)
     logger.info(
-        "Starting Biometric MCP HTTP server (%s) on %s:%d (Bearer auth=%s)",
+        "Starting Biometric & Multi-Sport MCP HTTP server (%s) on %s:%d (Bearer auth=%s)",
         args.transport,
         host,
         port,
