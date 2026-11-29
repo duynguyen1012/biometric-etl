@@ -1,0 +1,916 @@
+"""FastAPI Web Dashboard & Standalone Static GitHub Pages Exporter (`docs/index.html`)."""
+
+from __future__ import annotations
+
+import logging
+import re
+import sys
+import tempfile
+from datetime import date, timedelta
+from pathlib import Path
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from fastapi import FastAPI
+from fastapi.responses import HTMLResponse
+from pydantic import BaseModel, Field
+import uvicorn
+
+from src.biometric_analyzer import BiometricAnalyzer, current_date_vn
+from src.config import Settings, get_settings
+from src.models import RecoveryStatus, WeeklySnapshot
+from src.storage import BiometricStorage
+from src.swim_debugger import SwimDebugger
+
+logger = logging.getLogger("biometric_dashboard")
+
+
+class SwimAuditPoint(BaseModel):
+    """Data point for Swim Denoising Audit (Before vs After) chart & table."""
+
+    activity_id: str
+    date_label: str
+    name: str
+    stroke: str
+    raw_distance_m: float
+    true_distance_m: float
+    phantom_laps: int
+    merged_pairs: int
+    raw_pace_str: str
+    true_pace_str: str
+    true_strokes_per_25m: float | None = None
+    true_swolf: float | None = None
+    avg_hr_bpm: float | None = None
+
+
+class WellnessTrendPoint(BaseModel):
+    """Daily point for 30-day RHR, Sleep, and 60-day Banister CTL/ATL/TSB charts."""
+
+    date: str
+    rhr_bpm: float | None = None
+    sleep_hours: float | None = None
+    sleep_score: float | None = None
+    steps: int | None = None
+    ctl: float | None = None
+    atl: float | None = None
+    tsb: float | None = None
+
+
+class DashboardPayload(BaseModel):
+    """Validated API response schema powering both live FastAPI UI and static demo HTML."""
+
+    is_demo: bool = False
+    status_summary_en: str = ""
+    month_curr_label_en: str = "Current 30d"
+    month_prev_label_en: str = "Prior 30d"
+    snapshot: WeeklySnapshot
+    rhr_baseline_30d: float | None = None
+    sleep_hours_baseline_30d: float | None = None
+    wellness_30d_series: list[WellnessTrendPoint] = Field(default_factory=list)
+    banister_60d_series: list[WellnessTrendPoint] = Field(default_factory=list)
+    swim_audit_series: list[SwimAuditPoint] = Field(default_factory=list)
+
+
+def _fmt_mmss(sec: float | None) -> str:
+    if sec is None or sec <= 0:
+        return "—"
+    m, s = divmod(int(round(sec)), 60)
+    return f"{m:02d}:{s:02d}"
+
+
+_MONTH_NAMES_EN = (
+    "",
+    "Jan",
+    "Feb",
+    "Mar",
+    "Apr",
+    "May",
+    "Jun",
+    "Jul",
+    "Aug",
+    "Sep",
+    "Oct",
+    "Nov",
+    "Dec",
+)
+
+
+def _translate_month_label(label: str) -> str:
+    """Convert internal Vietnamese period labels into clean English portfolio labels."""
+    m = re.match(r"^Tháng\s+(\d{1,2})/(\d{4})$", label.strip())
+    if m:
+        m_idx = int(m.group(1))
+        yr = m.group(2)
+        if 1 <= m_idx <= 12:
+            return f"{_MONTH_NAMES_EN[m_idx]} {yr}"
+    if "30 ngày gần nhất" in label:
+        return "Last 30 Days"
+    if "30 ngày trước đó" in label:
+        return "Prior 30 Days"
+    return label
+
+
+def _build_english_status_summary(snapshot: WeeklySnapshot) -> str:
+    """Build concise, professional English physiological readiness summary."""
+    status = snapshot.recovery_status
+    if status == RecoveryStatus.INSUFFICIENT_DATA:
+        return (
+            "Insufficient daily telemetry (<3 days in the trailing 7-day window). "
+            "Run the ETL sync or seed mock data to evaluate autonomic recovery."
+        )
+
+    rhr = snapshot.biometric_baselines.get("rhr_bpm")
+    slp = snapshot.biometric_baselines.get("sleep_total_min")
+    tsb = snapshot.training_load.latest_tsb
+
+    parts: list[str] = []
+    if status == RecoveryStatus.OPTIMAL:
+        parts.append("Autonomic recovery and training readiness are optimal.")
+    elif status == RecoveryStatus.NORMAL:
+        parts.append("Physiological recovery is stable within normal 30-day baselines.")
+    elif status == RecoveryStatus.STRAINED:
+        parts.append("Accumulated fatigue detected — prioritize aerobic recovery and sleep.")
+    else:
+        parts.append("High physiological strain alert — reduce acute intensity immediately.")
+
+    metrics_bits: list[str] = []
+    if rhr and rhr.avg_7d is not None and rhr.avg_30d is not None:
+        delta = rhr.avg_7d - rhr.avg_30d
+        metrics_bits.append(f"7d RHR {rhr.avg_7d:.1f} bpm ({delta:+.1f} vs 30d baseline)")
+    if slp and slp.avg_7d is not None:
+        metrics_bits.append(f"Sleep {slp.avg_7d / 60.0:.1f}h/night")
+    if tsb is not None:
+        metrics_bits.append(f"Form TSB {tsb:+.1f}")
+
+    if metrics_bits:
+        parts.append(" • ".join(metrics_bits) + ".")
+    return " ".join(parts)
+
+
+def build_dashboard_payload(
+    storage: BiometricStorage,
+    *,
+    as_of_date: date | None = None,
+    is_demo: bool = False,
+) -> DashboardPayload:
+    """Assemble full dashboard payload from SQLite history."""
+    anchor = as_of_date or storage.get_latest_recorded_date() or current_date_vn()
+    start_60d = anchor - timedelta(days=69)
+    start_30d = anchor - timedelta(days=29)
+
+    wellness_all = storage.get_wellness_range(start_60d, anchor)
+    acts_all = storage.get_activities_range(start_60d, anchor)
+    swims_all = storage.get_swim_sessions_range(start_60d, anchor)
+
+    analyzer = BiometricAnalyzer()
+    snapshot = analyzer.build_weekly_snapshot(
+        wellness_records=wellness_all,
+        swim_sessions=swims_all,
+        as_of_date=anchor,
+        activities=acts_all,
+        force_include_monthly=True,
+    )
+
+    rhr_comp = snapshot.biometric_baselines.get("rhr_bpm")
+    sleep_comp = snapshot.biometric_baselines.get("sleep_total_min")
+    rhr_base = rhr_comp.avg_30d if rhr_comp else None
+    sleep_h_base = (
+        round(sleep_comp.avg_30d / 60.0, 2)
+        if sleep_comp and sleep_comp.avg_30d is not None
+        else None
+    )
+
+    banister_series = [
+        WellnessTrendPoint(
+            date=w.date.isoformat(),
+            rhr_bpm=w.rhr_bpm,
+            sleep_hours=w.sleep_hours,
+            sleep_score=w.sleep_score,
+            steps=w.steps,
+            ctl=w.ctl,
+            atl=w.atl,
+            tsb=w.tsb,
+        )
+        for w in wellness_all
+        if w.date >= (anchor - timedelta(days=59))
+    ]
+    wellness_30d = [pt for pt in banister_series if pt.date >= start_30d.isoformat()]
+
+    recent_swims = storage.get_latest_swim_sessions(limit=12)
+    recent_swims.reverse()  # Chronological left-to-right for charting
+    swim_points: list[SwimAuditPoint] = []
+    for s in recent_swims:
+        raw_pace_sec = (
+            (s.raw_moving_time_sec / s.raw_distance_m) * 100.0
+            if s.raw_distance_m > 0
+            else None
+        )
+        merged_cnt = sum(
+            1
+            for p in s.phantom_laps
+            if (p.anomaly_reason or "").startswith("MID_POOL_SPLIT_PAIR")
+        )
+        swim_points.append(
+            SwimAuditPoint(
+                activity_id=s.activity_id,
+                date_label=f"{s.session_date.strftime('%b %d')} {s.start_time.strftime('%H:%M')}",
+                name=s.name,
+                stroke=s.primary_stroke,
+                raw_distance_m=s.raw_distance_m,
+                true_distance_m=s.true_distance_m,
+                phantom_laps=s.phantom_laps_count,
+                merged_pairs=merged_cnt,
+                raw_pace_str=_fmt_mmss(raw_pace_sec),
+                true_pace_str=s.true_pace_per_100m_str,
+                true_strokes_per_25m=s.true_strokes_per_25m,
+                true_swolf=s.true_swolf,
+                avg_hr_bpm=s.avg_hr_bpm,
+            )
+        )
+
+    return DashboardPayload(
+        is_demo=is_demo,
+        status_summary_en=_build_english_status_summary(snapshot),
+        month_curr_label_en=_translate_month_label(snapshot.month_curr_label),
+        month_prev_label_en=_translate_month_label(snapshot.month_prev_label),
+        snapshot=snapshot,
+        rhr_baseline_30d=rhr_base,
+        sleep_hours_baseline_30d=sleep_h_base,
+        wellness_30d_series=wellness_30d,
+        banister_60d_series=banister_series,
+        swim_audit_series=swim_points,
+    )
+
+
+DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Biometric & Swim Debug Analytics Dashboard</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <style>
+    body { font-family: 'Inter', system-ui, -apple-system, sans-serif; }
+    .card { background: #ffffff; border: 1px solid #e2e8f0; border-radius: 1rem; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04); }
+  </style>
+</head>
+<body class="bg-slate-50 text-slate-800 antialiased min-h-screen">
+  <!-- Top Navigation Header -->
+  <header class="bg-white border-b border-slate-200 sticky top-0 z-20">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 flex flex-wrap items-center justify-between gap-4">
+      <div class="flex items-center gap-3">
+        <div class="w-10 h-10 rounded-xl bg-sky-600 text-white flex items-center justify-center font-bold text-lg shadow-sm">B</div>
+        <div>
+          <div class="flex flex-wrap items-center gap-2.5">
+            <h1 class="text-lg sm:text-xl font-bold text-slate-900 tracking-tight">Personal Biometric & Swim Debug Pipeline</h1>
+            <span id="demo-badge" class="hidden px-2.5 py-0.5 text-xs font-semibold rounded-full bg-amber-100 text-amber-800 border border-amber-200">
+              Interactive Demo • 70d Synthetic Data
+            </span>
+          </div>
+          <p class="text-xs sm:text-sm text-slate-500" id="subtitle-meta">Loading biometric & multi-sport telemetry...</p>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-2">
+        <div class="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-xs font-medium">
+          <button id="btn-wow" onclick="setPeriodMode('wow')" class="px-3 py-1.5 rounded-md bg-white text-slate-900 shadow-sm transition">Weekly (WoW)</button>
+          <button id="btn-mom" onclick="setPeriodMode('mom')" class="px-3 py-1.5 rounded-md text-slate-600 hover:text-slate-900 transition">Monthly (MoM)</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+    <!-- Empty-State Guidance Banner -->
+    <div id="empty-banner" class="hidden rounded-xl border border-sky-200 bg-sky-50 px-4 py-3 text-xs text-sky-900">
+      <strong>Local SQLite database is currently empty.</strong> Run
+      <code class="px-1.5 py-0.5 rounded bg-white border border-sky-200 font-mono">python -m src.main --mock --dry-run --days 70</code>
+      to populate synthetic multi-sport & swim telemetry, or run without <code class="font-mono">--mock</code> using your Intervals.icu credentials.
+    </div>
+
+    <!-- 1. KPI Cards & Recovery Gauge -->
+    <section class="grid grid-cols-1 md:grid-cols-12 gap-4">
+      <!-- Readiness Semi-Gauge Card -->
+      <div class="card p-5 md:col-span-4 flex flex-col justify-between">
+        <div class="flex items-center justify-between">
+          <span class="text-xs font-semibold uppercase tracking-wider text-slate-400">Readiness & Recovery</span>
+          <span id="status-pill" class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">—</span>
+        </div>
+        <div class="relative h-36 flex items-center justify-center my-1">
+          <canvas id="gaugeChart"></canvas>
+          <div class="absolute inset-0 flex flex-col items-center justify-end pb-3 pointer-events-none">
+            <span id="readiness-score" class="text-3xl font-bold text-slate-900">—</span>
+            <span class="text-xs text-slate-400 font-medium">/ 100 readiness score</span>
+          </div>
+        </div>
+        <p id="summary-text" class="text-xs text-slate-600 leading-relaxed bg-slate-50 rounded-lg p-3 border border-slate-100"></p>
+      </div>
+
+      <!-- 4 Core Biometric & Multi-Sport KPIs -->
+      <div class="md:col-span-8 grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div class="card p-5 flex flex-col justify-between">
+          <div class="flex justify-between items-start">
+            <div>
+              <p class="text-xs font-semibold uppercase tracking-wider text-slate-400">Resting Heart Rate (RHR)</p>
+              <h3 id="kpi-rhr" class="text-2xl font-bold text-slate-900 mt-1">—</h3>
+            </div>
+            <span id="kpi-rhr-delta" class="text-xs font-medium px-2 py-1 rounded-md bg-slate-100 text-slate-600">—</span>
+          </div>
+          <p id="kpi-rhr-sub" class="text-xs text-slate-500 mt-3">30d Rolling Baseline: —</p>
+        </div>
+
+        <div class="card p-5 flex flex-col justify-between">
+          <div class="flex justify-between items-start">
+            <div>
+              <p class="text-xs font-semibold uppercase tracking-wider text-slate-400">Sleep Duration & Score</p>
+              <h3 id="kpi-sleep" class="text-2xl font-bold text-slate-900 mt-1">—</h3>
+            </div>
+            <span id="kpi-sleep-delta" class="text-xs font-medium px-2 py-1 rounded-md bg-slate-100 text-slate-600">—</span>
+          </div>
+          <p id="kpi-sleep-sub" class="text-xs text-slate-500 mt-3">Avg Sleep Score: —</p>
+        </div>
+
+        <div class="card p-5 flex flex-col justify-between">
+          <div class="flex justify-between items-start">
+            <div>
+              <p class="text-xs font-semibold uppercase tracking-wider text-slate-400">Banister Load (CTL / ATL / TSB)</p>
+              <h3 id="kpi-banister" class="text-2xl font-bold text-slate-900 mt-1">—</h3>
+            </div>
+            <span id="kpi-acwr" class="text-xs font-medium px-2 py-1 rounded-md bg-sky-50 text-sky-700 border border-sky-100">ACWR —</span>
+          </div>
+          <p id="kpi-banister-sub" class="text-xs text-slate-500 mt-3">VO2Max: — | Weight: —</p>
+        </div>
+
+        <div class="card p-5 flex flex-col justify-between">
+          <div class="flex justify-between items-start">
+            <div>
+              <p id="kpi-ms-label" class="text-xs font-semibold uppercase tracking-wider text-slate-400">Multi-Sport Volume (7 Days)</p>
+              <h3 id="kpi-ms-main" class="text-2xl font-bold text-slate-900 mt-1">—</h3>
+            </div>
+            <span id="kpi-ms-delta" class="text-xs font-medium px-2 py-1 rounded-md bg-slate-100 text-slate-600">—</span>
+          </div>
+          <p id="kpi-ms-sub" class="text-xs text-slate-500 mt-3">Active Calories: — | ICU Load: —</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. Swim Denoising Audit (Before vs After) -->
+    <section class="card p-6">
+      <div class="flex flex-wrap items-center justify-between gap-4 mb-4">
+        <div>
+          <h2 class="text-base font-bold text-slate-900">Swim Denoising Engine — Raw Watch vs Cleaned True Distance (.FIT)</h2>
+          <p class="text-xs text-slate-500">Compares raw watch telemetry against phantom-filtered & mid-pool split-merged (MID_POOL_SPLIT_PAIR) 25m pool metrics</p>
+        </div>
+        <div class="flex flex-wrap gap-2 text-xs">
+          <span id="swim-pill-true" class="px-3 py-1 rounded-full bg-sky-50 text-sky-700 font-semibold border border-sky-200">True Swim: —</span>
+          <span id="swim-pill-removed" class="px-3 py-1 rounded-full bg-rose-50 text-rose-700 font-semibold border border-rose-200">Filtered: —</span>
+          <span id="swim-pill-swolf" class="px-3 py-1 rounded-full bg-indigo-50 text-indigo-700 font-semibold border border-indigo-200">True SWOLF: —</span>
+        </div>
+      </div>
+      <div class="h-72">
+        <canvas id="swimAuditChart"></canvas>
+      </div>
+    </section>
+
+    <!-- 3. Wellness 30d Trend & Multi-Sport Breakdown -->
+    <section class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+      <div class="card p-6 lg:col-span-7">
+        <div class="mb-4">
+          <h2 class="text-base font-bold text-slate-900">30-Day RHR & Sleep Trend (vs 30d Rolling Baseline)</h2>
+          <p class="text-xs text-slate-500">Tracks daily autonomic nervous system response (Resting HR) alongside nightly sleep duration</p>
+        </div>
+        <div class="h-72">
+          <canvas id="wellnessTrendChart"></canvas>
+        </div>
+      </div>
+
+      <div class="card p-6 lg:col-span-5">
+        <div class="mb-4">
+          <h2 id="ms-chart-title" class="text-base font-bold text-slate-900">Multi-Sport Workload Breakdown (Weekly WoW)</h2>
+          <p class="text-xs text-slate-500">Aggregates all wearable sport modalities by Intervals.icu training load</p>
+        </div>
+        <div class="h-72">
+          <canvas id="multisportChart"></canvas>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. Banister Impulse-Response Curve (60 Days) -->
+    <section class="card p-6">
+      <div class="mb-4">
+        <h2 class="text-base font-bold text-slate-900">60-Day Banister Impulse-Response Curve — Fitness (CTL), Fatigue (ATL) & Form (TSB)</h2>
+        <p class="text-xs text-slate-500">42-day Chronic Training Load (CTL), 7-day Acute Training Load (ATL), and Training Stress Balance (TSB = CTL - ATL)</p>
+      </div>
+      <div class="h-72">
+        <canvas id="banisterChart"></canvas>
+      </div>
+    </section>
+
+    <!-- Compact Multi-Sport & Swim Audit Tables -->
+    <section class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+      <div class="card p-6 lg:col-span-6 overflow-x-auto">
+        <h3 id="ms-table-title" class="text-sm font-bold text-slate-900 mb-3">Multi-Sport Modality Breakdown</h3>
+        <table class="w-full text-xs text-left border-collapse">
+          <thead>
+            <tr class="border-b border-slate-200 text-slate-400 uppercase">
+              <th class="py-2 pr-3">Sport Modality</th>
+              <th class="py-2 px-2 text-center">Sessions</th>
+              <th class="py-2 px-2 text-right">Duration</th>
+              <th class="py-2 px-2 text-right">Calories</th>
+              <th class="py-2 pl-2 text-right">ICU Load</th>
+            </tr>
+          </thead>
+          <tbody id="ms-table-body" class="divide-y divide-slate-100"></tbody>
+        </table>
+      </div>
+
+      <div class="card p-6 lg:col-span-6 overflow-x-auto">
+        <h3 class="text-sm font-bold text-slate-900 mb-3">Recent Pool Swim Denoising Audit</h3>
+        <table class="w-full text-xs text-left border-collapse">
+          <thead>
+            <tr class="border-b border-slate-200 text-slate-400 uppercase">
+              <th class="py-2 pr-2">Session</th>
+              <th class="py-2 px-2 text-right">Raw → True</th>
+              <th class="py-2 px-2 text-center">Phantom Laps</th>
+              <th class="py-2 px-2 text-right">True Pace</th>
+              <th class="py-2 pl-2 text-right">SWOLF</th>
+            </tr>
+          </thead>
+          <tbody id="swim-table-body" class="divide-y divide-slate-100"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <footer class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 text-center text-xs text-slate-400">
+    Personal Biometric ETL & Swim Debug Pipeline • Python 3.11 + FastAPI + FastMCP + SQLite
+  </footer>
+
+  <script>
+    window.__EMBEDDED_DASHBOARD_DATA__ = __EMBEDDED_JSON_PLACEHOLDER__;
+    let dashboardData = null;
+    let periodMode = 'wow';
+    let charts = {};
+
+    const STATUS_STYLES = {
+      OPTIMAL: { pill: 'bg-emerald-50 text-emerald-700 border-emerald-200', color: '#10b981' },
+      NORMAL: { pill: 'bg-sky-50 text-sky-700 border-sky-200', color: '#0284c7' },
+      STRAINED: { pill: 'bg-amber-50 text-amber-700 border-amber-200', color: '#f59e0b' },
+      RED_FLAG: { pill: 'bg-rose-50 text-rose-700 border-rose-200', color: '#e11d48' },
+      INSUFFICIENT_DATA: { pill: 'bg-slate-100 text-slate-600 border-slate-200', color: '#64748b' }
+    };
+
+    function formatSportNameEn(rawLabel) {
+      if (!rawLabel) return 'Other';
+      const s = String(rawLabel);
+      if (s.includes('Swim')) return '🏊 Pool Swim';
+      if (s.includes('Gym') || s.includes('Kháng lực')) return '🏋️ Strength & Gym';
+      if (s.includes('HIIT')) return '🔥 HIIT';
+      if (s.includes('Badminton')) return '🏸 Badminton';
+      if (s.includes('Cycling') || s.includes('Đạp xe')) return '🚴 Cycling';
+      if (s.includes('Cardio') || s.includes('Chạy')) return '🏃 Running & Cardio';
+      if (s.includes('Walk') || s.includes('Đi bộ')) return '🚶 Walking';
+      if (s.includes('Khác') || s.includes('Other')) return '🏅 Other Sports';
+      return s;
+    }
+
+    function fmtSigned(val, decimals = 1, suffix = '') {
+      if (val === null || val === undefined) return '—';
+      const sign = val > 0 ? '+' : '';
+      return `${sign}${Number(val).toFixed(decimals)}${suffix}`;
+    }
+
+    function fmtHoursMins(mins) {
+      const m = Math.round(mins || 0);
+      const h = Math.floor(m / 60);
+      const rem = m % 60;
+      return h > 0 ? `${h}h ${String(rem).padStart(2, '0')}m` : `${rem}m`;
+    }
+
+    function setPeriodMode(mode) {
+      periodMode = mode;
+      const btnWow = document.getElementById('btn-wow');
+      const btnMom = document.getElementById('btn-mom');
+      if (mode === 'wow') {
+        btnWow.className = 'px-3 py-1.5 rounded-md bg-white text-slate-900 shadow-sm transition';
+        btnMom.className = 'px-3 py-1.5 rounded-md text-slate-600 hover:text-slate-900 transition';
+      } else {
+        btnMom.className = 'px-3 py-1.5 rounded-md bg-white text-slate-900 shadow-sm transition';
+        btnWow.className = 'px-3 py-1.5 rounded-md text-slate-600 hover:text-slate-900 transition';
+      }
+      if (dashboardData) renderAll(dashboardData);
+    }
+
+    function destroyChart(key) {
+      if (charts[key]) {
+        charts[key].destroy();
+        delete charts[key];
+      }
+    }
+
+    function renderAll(data) {
+      const snap = data.snapshot;
+      const currMonthLbl = data.month_curr_label_en || 'Current 30d';
+      const prevMonthLbl = data.month_prev_label_en || 'Prior 30d';
+
+      if (data.is_demo) {
+        document.getElementById('demo-badge').classList.remove('hidden');
+      }
+
+      const isEmpty = (!data.banister_60d_series || data.banister_60d_series.length === 0) &&
+                      (!snap.multisport_wow || snap.multisport_wow.sessions_curr === 0);
+      document.getElementById('empty-banner').classList.toggle('hidden', !isEmpty);
+
+      document.getElementById('subtitle-meta').textContent =
+        `As of (${snap.timezone_name}): ${snap.as_of_date} • 7d Window: ${snap.window_7d_start} → ${snap.as_of_date} • Monthly Window: ${currMonthLbl}`;
+
+      const st = STATUS_STYLES[snap.recovery_status] || STATUS_STYLES.NORMAL;
+      const pill = document.getElementById('status-pill');
+      pill.textContent = snap.recovery_status;
+      pill.className = `px-2.5 py-0.5 rounded-full text-xs font-semibold border ${st.pill}`;
+      document.getElementById('readiness-score').textContent = snap.recovery_score;
+      document.getElementById('summary-text').textContent = data.status_summary_en || snap.recovery_status;
+
+      // Gauge Chart
+      destroyChart('gauge');
+      charts.gauge = new Chart(document.getElementById('gaugeChart'), {
+        type: 'doughnut',
+        data: {
+          datasets: [{
+            data: [snap.recovery_score, Math.max(0, 100 - snap.recovery_score)],
+            backgroundColor: [st.color, '#f1f5f9'],
+            borderWidth: 0,
+            circumference: 180,
+            rotation: 270,
+            cutout: '78%'
+          }]
+        },
+        options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false }, tooltip: { enabled: false } } }
+      });
+
+      // KPI Cards (adapt to WoW vs MoM)
+      const isWow = periodMode === 'wow';
+      const rhrBase = snap.biometric_baselines.rhr_bpm;
+      const rhrMom = snap.monthly_biometrics.rhr_bpm;
+      if (isWow && rhrBase) {
+        document.getElementById('kpi-rhr').textContent = `${rhrBase.avg_7d ?? '—'} bpm`;
+        document.getElementById('kpi-rhr-delta').textContent = `${fmtSigned(rhrBase.wow_delta_abs, 1, ' bpm')} WoW`;
+        document.getElementById('kpi-rhr-sub').textContent = `30d Baseline: ${rhrBase.avg_30d ?? '—'} bpm (±${rhrBase.std_30d ?? 0})`;
+      } else if (rhrMom) {
+        document.getElementById('kpi-rhr').textContent = `${rhrMom.avg_curr_month ?? '—'} bpm`;
+        document.getElementById('kpi-rhr-delta').textContent = `${fmtSigned(rhrMom.mom_delta_abs, 1, ' bpm')} MoM`;
+        document.getElementById('kpi-rhr-sub').textContent = `${prevMonthLbl}: ${rhrMom.avg_prev_month ?? '—'} bpm`;
+      }
+
+      const slpBase = snap.biometric_baselines.sleep_total_min;
+      const slpSc = snap.biometric_baselines.sleep_score;
+      const slpMom = snap.monthly_biometrics.sleep_total_min;
+      if (isWow && slpBase) {
+        const hrs = slpBase.avg_7d ? (slpBase.avg_7d / 60).toFixed(2) : '—';
+        document.getElementById('kpi-sleep').textContent = `${hrs} hrs/night`;
+        document.getElementById('kpi-sleep-delta').textContent = `${fmtSigned(slpBase.wow_delta_pct, 1, '%')} WoW`;
+        document.getElementById('kpi-sleep-sub').textContent = `7d Avg Sleep Score: ${slpSc?.avg_7d ?? '—'} / 100`;
+      } else if (slpMom) {
+        const hrs = slpMom.avg_curr_month ? (slpMom.avg_curr_month / 60).toFixed(2) : '—';
+        document.getElementById('kpi-sleep').textContent = `${hrs} hrs/night`;
+        document.getElementById('kpi-sleep-delta').textContent = `${fmtSigned(slpMom.mom_delta_pct, 1, '%')} MoM`;
+        document.getElementById('kpi-sleep-sub').textContent = `Sleep Score (${currMonthLbl}): ${snap.monthly_biometrics.sleep_score?.avg_curr_month ?? '—'} / 100`;
+      }
+
+      const tl = snap.training_load;
+      document.getElementById('kpi-banister').textContent =
+        `${tl.latest_ctl?.toFixed(1) ?? '—'} / ${tl.latest_atl?.toFixed(1) ?? '—'} / ${fmtSigned(tl.latest_tsb, 1)}`;
+      document.getElementById('kpi-acwr').textContent = `ACWR ${tl.latest_acwr?.toFixed(2) ?? '—'}`;
+      document.getElementById('kpi-banister-sub').textContent =
+        `VO2Max: ${tl.latest_vo2max ?? '—'} ml/kg/min • Weight: ${tl.latest_weight_kg ?? '—'} kg`;
+
+      const ms = isWow ? snap.multisport_wow : snap.multisport_mom;
+      document.getElementById('kpi-ms-label').textContent = isWow
+        ? 'Multi-Sport Volume (Current 7d)'
+        : `Multi-Sport Volume (${currMonthLbl})`;
+      document.getElementById('kpi-ms-main').textContent =
+        `${ms.sessions_curr} sessions • ${fmtHoursMins(ms.duration_min_curr)}`;
+      document.getElementById('kpi-ms-delta').textContent =
+        `${fmtSigned(ms.duration_delta_pct, 1, '%')} ${isWow ? 'WoW' : 'MoM'}`;
+      document.getElementById('kpi-ms-sub').textContent =
+        `Active Calories: ${Math.round(ms.calories_curr).toLocaleString()} kcal • Total ICU Load: ${Math.round(ms.load_curr)}`;
+
+      // Swim Audit Pills & Chart
+      const sw = isWow ? snap.swim_summary_7d : snap.swim_summary_curr_month;
+      document.getElementById('swim-pill-true').textContent =
+        `True Swim: ${Math.round(sw.true_total_distance_m)}m (${sw.sessions_count} sessions)`;
+      document.getElementById('swim-pill-removed').textContent =
+        `Filtered: -${Math.round(sw.phantom_distance_removed_m)}m (${sw.phantom_laps_removed} phantom laps)`;
+      document.getElementById('swim-pill-swolf').textContent =
+        `True SWOLF: ${sw.avg_true_swolf ?? '—'} • Pace: ${sw.avg_true_pace_per_100m_str}/100m`;
+
+      destroyChart('swim');
+      const sPts = data.swim_audit_series || [];
+      charts.swim = new Chart(document.getElementById('swimAuditChart'), {
+        type: 'bar',
+        data: {
+          labels: sPts.map(p => p.date_label),
+          datasets: [
+            {
+              label: 'Raw Watch Distance (m)',
+              data: sPts.map(p => p.raw_distance_m),
+              backgroundColor: '#cbd5e1',
+              borderRadius: 6,
+              yAxisID: 'y'
+            },
+            {
+              label: 'Cleaned True Distance (m)',
+              data: sPts.map(p => p.true_distance_m),
+              backgroundColor: '#0284c7',
+              borderRadius: 6,
+              yAxisID: 'y'
+            },
+            {
+              type: 'line',
+              label: 'True SWOLF (25m)',
+              data: sPts.map(p => p.true_swolf),
+              borderColor: '#6366f1',
+              backgroundColor: '#6366f1',
+              tension: 0.3,
+              pointRadius: 4,
+              yAxisID: 'y1'
+            }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          interaction: { mode: 'index', intersect: false },
+          scales: {
+            y: { position: 'left', title: { display: true, text: 'Distance (m)' }, grid: { color: '#f1f5f9' } },
+            y1: { position: 'right', title: { display: true, text: 'SWOLF' }, grid: { drawOnChartArea: false } }
+          }
+        }
+      });
+
+      // Wellness 30d Trend Chart
+      destroyChart('wellness');
+      const w30 = data.wellness_30d_series || [];
+      charts.wellness = new Chart(document.getElementById('wellnessTrendChart'), {
+        type: 'line',
+        data: {
+          labels: w30.map(p => p.date.slice(5)),
+          datasets: [
+            {
+              label: 'RHR (bpm)',
+              data: w30.map(p => p.rhr_bpm),
+              borderColor: '#e11d48',
+              backgroundColor: 'rgba(225, 29, 72, 0.08)',
+              tension: 0.3,
+              pointRadius: 2.5,
+              yAxisID: 'y'
+            },
+            {
+              label: '30d RHR Baseline',
+              data: w30.map(() => data.rhr_baseline_30d),
+              borderColor: '#fda4af',
+              borderDash: [5, 5],
+              pointRadius: 0,
+              yAxisID: 'y'
+            },
+            {
+              type: 'bar',
+              label: 'Sleep (hrs)',
+              data: w30.map(p => p.sleep_hours),
+              backgroundColor: 'rgba(14, 165, 233, 0.22)',
+              borderColor: 'rgba(14, 165, 233, 0.6)',
+              borderWidth: 1,
+              borderRadius: 4,
+              yAxisID: 'y1'
+            }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          interaction: { mode: 'index', intersect: false },
+          scales: {
+            y: { position: 'left', title: { display: true, text: 'RHR (bpm)' }, grid: { color: '#f1f5f9' } },
+            y1: { position: 'right', min: 0, max: 11, title: { display: true, text: 'Sleep (hrs)' }, grid: { drawOnChartArea: false } }
+          }
+        }
+      });
+
+      // Multi-Sport Comparison Chart
+      destroyChart('multisport');
+      document.getElementById('ms-chart-title').textContent = isWow
+        ? 'Multi-Sport Workload Breakdown (Current vs Prior 7d)'
+        : `Multi-Sport Workload Breakdown (${currMonthLbl} vs ${prevMonthLbl})`;
+      const spRows = ms.by_sport || [];
+      charts.multisport = new Chart(document.getElementById('multisportChart'), {
+        type: 'bar',
+        data: {
+          labels: spRows.map(r => formatSportNameEn(r.sport_group)),
+          datasets: [
+            {
+              label: isWow ? 'Current 7d (ICU Load)' : `${currMonthLbl} (ICU Load)`,
+              data: spRows.map(r => r.load_curr),
+              backgroundColor: '#0ea5e9',
+              borderRadius: 5
+            },
+            {
+              label: isWow ? 'Prior 7d (ICU Load)' : `${prevMonthLbl} (ICU Load)`,
+              data: spRows.map(r => r.load_prev),
+              backgroundColor: '#cbd5e1',
+              borderRadius: 5
+            }
+          ]
+        },
+        options: {
+          indexAxis: 'y',
+          responsive: true,
+          maintainAspectRatio: false,
+          scales: { x: { grid: { color: '#f1f5f9' } } }
+        }
+      });
+
+      // Banister 60d Chart
+      destroyChart('banister');
+      const b60 = data.banister_60d_series || [];
+      charts.banister = new Chart(document.getElementById('banisterChart'), {
+        type: 'line',
+        data: {
+          labels: b60.map(p => p.date.slice(5)),
+          datasets: [
+            {
+              label: 'Fitness (CTL 42d)',
+              data: b60.map(p => p.ctl),
+              borderColor: '#0284c7',
+              backgroundColor: 'rgba(2, 132, 199, 0.10)',
+              fill: true,
+              tension: 0.3,
+              pointRadius: 0
+            },
+            {
+              label: 'Fatigue (ATL 7d)',
+              data: b60.map(p => p.atl),
+              borderColor: '#f59e0b',
+              tension: 0.3,
+              pointRadius: 0
+            },
+            {
+              type: 'bar',
+              label: 'Form (TSB = CTL - ATL)',
+              data: b60.map(p => p.tsb),
+              backgroundColor: b60.map(p => (p.tsb ?? 0) >= 0 ? 'rgba(16, 185, 129, 0.35)' : 'rgba(244, 63, 94, 0.25)'),
+              borderRadius: 2
+            }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          interaction: { mode: 'index', intersect: false },
+          scales: { y: { grid: { color: '#f1f5f9' } } }
+        }
+      });
+
+      // Multi-sport Table
+      document.getElementById('ms-table-title').textContent = isWow
+        ? 'Multi-Sport Modality Breakdown (Current vs Prior 7d)'
+        : `Multi-Sport Modality Breakdown (${currMonthLbl} vs ${prevMonthLbl})`;
+      const msBody = document.getElementById('ms-table-body');
+      msBody.innerHTML = spRows.map(r => `
+        <tr>
+          <td class="py-2 pr-3 font-medium text-slate-800">${formatSportNameEn(r.sport_group)}</td>
+          <td class="py-2 px-2 text-center text-slate-600">${r.sessions_curr} <span class="text-slate-400">/ ${r.sessions_prev}</span></td>
+          <td class="py-2 px-2 text-right font-medium">${fmtHoursMins(r.duration_min_curr)}</td>
+          <td class="py-2 px-2 text-right text-slate-600">${Math.round(r.calories_curr).toLocaleString()} kcal</td>
+          <td class="py-2 pl-2 text-right font-semibold text-sky-700">${Math.round(r.load_curr)}</td>
+        </tr>
+      `).join('');
+
+      // Swim Audit Table
+      const swimBody = document.getElementById('swim-table-body');
+      swimBody.innerHTML = [...sPts].reverse().slice(0, 8).map(s => `
+        <tr>
+          <td class="py-2 pr-2 font-medium text-slate-700">${s.date_label}</td>
+          <td class="py-2 px-2 text-right"><span class="text-slate-400 line-through mr-1">${Math.round(s.raw_distance_m)}</span><span class="font-semibold text-slate-900">${Math.round(s.true_distance_m)}m</span></td>
+          <td class="py-2 px-2 text-center">${s.phantom_laps > 0 ? `<span class="px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 font-medium">-${s.phantom_laps}${s.merged_pairs > 0 ? ` (${s.merged_pairs} merged)` : ''}</span>` : '<span class="text-emerald-600">0</span>'}</td>
+          <td class="py-2 px-2 text-right font-semibold text-slate-800">${s.true_pace_str}</td>
+          <td class="py-2 pl-2 text-right font-semibold text-indigo-600">${s.true_swolf ?? '—'}</td>
+        </tr>
+      `).join('');
+    }
+
+    async function boot() {
+      if (window.__EMBEDDED_DASHBOARD_DATA__) {
+        dashboardData = window.__EMBEDDED_DASHBOARD_DATA__;
+        renderAll(dashboardData);
+        return;
+      }
+      const resp = await fetch('/api/dashboard');
+      dashboardData = await resp.json();
+      renderAll(dashboardData);
+    }
+
+    boot();
+  </script>
+</body>
+</html>
+"""
+
+
+def render_dashboard_html(embedded_payload: DashboardPayload | None = None) -> str:
+    """Render single-page dashboard HTML; embeds JSON inline when exporting static demo."""
+    if embedded_payload is None:
+        embedded_json = "null"
+    else:
+        # Escape `</` to prevent premature script tag termination
+        embedded_json = embedded_payload.model_dump_json().replace("</", "<\\/")
+    return DASHBOARD_HTML_TEMPLATE.replace("__EMBEDDED_JSON_PLACEHOLDER__", embedded_json)
+
+
+def export_static_demo_dashboard(
+    output_path: Path | str,
+    *,
+    days: int = 70,
+    as_of_date: date | None = None,
+) -> Path:
+    """Generate a 100% synthetic, anonymized standalone HTML dashboard for GitHub Pages."""
+    from src.main import generate_mock_dataset
+
+    target_out = Path(output_path)
+    target_out.parent.mkdir(parents=True, exist_ok=True)
+    anchor = as_of_date or current_date_vn()
+
+    with tempfile.TemporaryDirectory(prefix="biometric_demo_") as tmp_dir:
+        demo_db_path = Path(tmp_dir) / "demo_synthetic.db"
+        storage = BiometricStorage(demo_db_path)
+        debugger = SwimDebugger()
+
+        wellness_list, activities_list, swim_list = generate_mock_dataset(
+            as_of_date=anchor,
+            days=max(days, 70),
+            debugger=debugger,
+        )
+        storage.upsert_wellness(wellness_list)
+        storage.upsert_activities(activities_list)
+        storage.upsert_swim_sessions(swim_list)
+        storage.checkpoint_wal()
+
+        payload = build_dashboard_payload(
+            storage,
+            as_of_date=anchor,
+            is_demo=True,
+        )
+        html = render_dashboard_html(embedded_payload=payload)
+
+    target_out.write_text(html, encoding="utf-8")
+    logger.info(
+        "Exported standalone anonymized demo dashboard (%d bytes) to %s",
+        len(html),
+        target_out,
+    )
+    return target_out
+
+
+def create_dashboard_app(settings: Settings | None = None) -> FastAPI:
+    """Create FastAPI web application serving live analytics API and single-page UI."""
+    cfg = settings or get_settings()
+    application = FastAPI(
+        title="Personal Biometric & Swim Debug Dashboard",
+        version="2.1.0",
+    )
+
+    @application.get("/api/health")
+    def health_check() -> dict[str, str]:
+        return {"status": "ok", "service": "biometric-dashboard"}
+
+    @application.get("/api/dashboard", response_model=DashboardPayload)
+    def get_dashboard_data() -> DashboardPayload:
+        storage = BiometricStorage(cfg.sqlite_db_path)
+        return build_dashboard_payload(storage, is_demo=cfg.biometric_mock_mode)
+
+    @application.get("/", response_class=HTMLResponse)
+    def serve_dashboard_ui() -> HTMLResponse:
+        return HTMLResponse(content=render_dashboard_html(embedded_payload=None))
+
+    return application
+
+
+app = create_dashboard_app()
+
+
+def main() -> int:
+    settings = get_settings()
+    uvicorn.run(
+        "src.dashboard:app",
+        host=settings.dashboard_host,
+        port=settings.dashboard_port,
+        reload=False,
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

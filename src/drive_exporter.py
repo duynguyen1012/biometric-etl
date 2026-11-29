@@ -1,0 +1,572 @@
+"""Render holistic Health & Multi-Sport Markdown/JSON reports and sync onto Google Drive."""
+
+from __future__ import annotations
+
+import base64
+import json
+import logging
+from pathlib import Path
+from typing import Any
+
+from google.oauth2 import service_account
+from googleapiclient.discovery import build
+from googleapiclient.errors import HttpError
+from googleapiclient.http import MediaFileUpload
+
+from src.config import Settings
+from src.models import MultiSportPeriodComparison, WeeklySnapshot
+
+logger = logging.getLogger(__name__)
+
+DRIVE_SCOPES = ["https://www.googleapis.com/auth/drive"]
+
+
+def _fmt_num(val: float | int | None, decimals: int = 1, suffix: str = "") -> str:
+    if val is None:
+        return "—"
+    return f"{val:.{decimals}f}{suffix}"
+
+
+def _fmt_signed(val: float | None, decimals: int = 1, suffix: str = "") -> str:
+    if val is None:
+        return "—"
+    sign = "+" if val > 0 else ""
+    return f"{sign}{val:.{decimals}f}{suffix}"
+
+
+def _fmt_delta_pair(
+    delta_abs: float | None, delta_pct: float | None, decimals: int = 1
+) -> str:
+    if delta_abs is None:
+        return "—"
+    if delta_pct is not None:
+        return f"{_fmt_signed(delta_abs, decimals)} ({_fmt_signed(delta_pct, 1, '%')})"
+    return _fmt_signed(delta_abs, decimals)
+
+
+def _fmt_hours_mins(minutes: float) -> str:
+    total_m = int(round(minutes))
+    h, m = divmod(total_m, 60)
+    if h > 0:
+        return f"{h}h{m:02d}p"
+    return f"{m}p"
+
+
+def _render_multisport_table(
+    ms: MultiSportPeriodComparison, curr_col: str, prev_col: str
+) -> list[str]:
+    lines: list[str] = []
+    if not ms.by_sport:
+        lines.append("_Không ghi nhận hoạt động thể thao nào trong giai đoạn này._")
+        return lines
+
+    lines.append(
+        f"| Nhóm môn thể thao | Số buổi ({curr_col} / {prev_col}) | "
+        f"Thời lượng ({curr_col} / Δ%) | Cự ly ({curr_col}) | "
+        f"Calo tiêu hao ({curr_col} / Δ%) | Tải ICU Load ({curr_col} / Δ%) | HR TB |"
+    )
+    lines.append("| :--- | :---: | :---: | :---: | :---: | :---: | :---: |")
+
+    for row in ms.by_sport:
+        dur_cell = f"{_fmt_hours_mins(row.duration_min_curr)} ({_fmt_signed(row.duration_delta_pct, 1, '%')})"
+        dist_cell = f"{row.distance_km_curr:.2f} km" if row.distance_km_curr > 0 else "—"
+        cal_cell = f"{row.calories_curr:,.0f} kcal ({_fmt_signed(row.calories_delta_pct, 1, '%')})"
+        load_cell = f"{row.load_curr:.0f} ({_fmt_signed(row.load_delta_pct, 1, '%')})"
+        hr_cell = f"{row.avg_hr_curr:.0f} bpm" if row.avg_hr_curr is not None else "—"
+        lines.append(
+            f"| **{row.sport_group}** | {row.sessions_curr} / {row.sessions_prev} "
+            f"| {dur_cell} | {dist_cell} | {cal_cell} | {load_cell} | {hr_cell} |"
+        )
+
+    tot_dist_km = sum(r.distance_km_curr for r in ms.by_sport)
+    tot_dur_cell = (
+        f"**{_fmt_hours_mins(ms.duration_min_curr)}** "
+        f"({_fmt_signed(ms.duration_delta_pct, 1, '%')})"
+    )
+    tot_cal_cell = (
+        f"**{ms.calories_curr:,.0f} kcal** "
+        f"({_fmt_signed(ms.calories_delta_pct, 1, '%')})"
+    )
+    tot_load_cell = (
+        f"**{ms.load_curr:.0f}** "
+        f"({_fmt_signed(ms.load_delta_pct, 1, '%')})"
+    )
+    lines.append(
+        f"| **TỔNG CỘNG ĐA MÔN** | **{ms.sessions_curr}** / {ms.sessions_prev} "
+        f"({_fmt_signed(float(ms.sessions_delta), 0)} buổi) | {tot_dur_cell} "
+        f"| **{tot_dist_km:.2f} km** | {tot_cal_cell} | {tot_load_cell} | — |"
+    )
+    return lines
+
+
+def render_markdown_report(snapshot: WeeklySnapshot) -> str:
+    """Render holistic Health, Multi-Sport WoW/MoM, and compact Swim Debug Markdown report."""
+    lines: list[str] = []
+    lines.append("# Báo Cáo Sức Khỏe Tổng Quan, Đa Môn & Sinh Trắc Học Cá Nhân")
+    lines.append("")
+    lines.append(
+        f"- **`AS_OF_DATE` (`{snapshot.timezone_name}`):** `{snapshot.as_of_date.isoformat()}`"
+    )
+    lines.append(
+        f"- **`IS_FIRST_MONDAY_OF_MONTH`:** `{snapshot.is_first_monday_of_month}`"
+    )
+    lines.append(
+        f"- **Tuần này (Current 7d):** `{snapshot.window_7d_start.isoformat()}` → `{snapshot.as_of_date.isoformat()}` "
+        f"| **Tuần trước (Prev 7d):** `{snapshot.window_prev_7d_start.isoformat()}` → `{snapshot.window_prev_7d_end.isoformat()}`"
+    )
+    lines.append(
+        f"- **So sánh Tháng (`{snapshot.month_comparison_mode}`):** "
+        f"{snapshot.month_curr_label} (`{snapshot.month_curr_start.isoformat()}` → `{snapshot.month_curr_end.isoformat()}`) "
+        f"vs {snapshot.month_prev_label} (`{snapshot.month_prev_start.isoformat()}` → `{snapshot.month_prev_end.isoformat()}`)"
+    )
+    lines.append(
+        f"- **Thời điểm kết xuất:** `{snapshot.generated_at.strftime('%Y-%m-%d %H:%M:%S %Z')}`"
+    )
+    lines.append("")
+
+    # =========================================================================
+    # MỤC 1: Trạng thái Phục hồi, Điểm Sẵn sàng & Tải tập luyện tổng thể
+    # =========================================================================
+    lines.append("## 1. Trạng Thái Phục Hồi, Điểm Sẵn Sàng & Tải Tập Luyện Tổng Thể")
+    lines.append("")
+    lines.append(f"- **Phân loại phục hồi:** **{snapshot.recovery_status.value}**")
+    lines.append(f"- **Điểm sẵn sàng (Readiness Score):** **{snapshot.recovery_score}/100**")
+    flags_str = (
+        ", ".join(f"`{fl}`" for fl in snapshot.status_flags)
+        if snapshot.status_flags
+        else "`NONE`"
+    )
+    lines.append(f"- **Cờ tín hiệu sinh lý & tải tập:** {flags_str}")
+
+    tl = snapshot.training_load
+    if tl.latest_ctl is not None or tl.latest_atl is not None:
+        lines.append(
+            f"- **Tải tập luyện đa môn (Banister Load):** "
+            f"Fitness `CTL = {_fmt_num(tl.latest_ctl, 1)}` | "
+            f"Fatigue `ATL = {_fmt_num(tl.latest_atl, 1)}` | "
+            f"Form `TSB = {_fmt_signed(tl.latest_tsb, 1)}` | "
+            f"Tỷ lệ `ACWR = {_fmt_num(tl.latest_acwr, 2)}`"
+        )
+    extra_phys: list[str] = []
+    if tl.latest_vo2max is not None:
+        extra_phys.append(f"VO2Max ước tính: `{tl.latest_vo2max:.1f} ml/kg/phút`")
+    if tl.latest_weight_kg is not None:
+        extra_phys.append(f"Cân nặng gần nhất: `{tl.latest_weight_kg:.1f} kg`")
+    if extra_phys:
+        lines.append(f"- **Chỉ số thể chất hiện tại:** {' | '.join(extra_phys)}")
+
+    lines.append(f"- **Nhận định tổng hợp:** {snapshot.status_summary_vi}")
+    lines.append("")
+
+    if snapshot.wellness_7d:
+        lines.append("**Nhật ký Wellness 7 ngày gần nhất:**")
+        lines.append("")
+        has_hrv = any(w.hrv_ms is not None for w in snapshot.wellness_7d)
+        has_spo2 = any(w.spo2_pct is not None for w in snapshot.wellness_7d)
+        headers = [
+            "Ngày",
+            "RHR (bpm)",
+            "Tổng ngủ (giờ)",
+            "Sleep Score",
+            "Chất lượng ngủ",
+            "Bước chân",
+            "CTL / ATL / TSB",
+        ]
+        if has_hrv:
+            headers.insert(1, "HRV (ms)")
+        if has_spo2:
+            headers.append("SpO2 (%)")
+
+        lines.append("| " + " | ".join(headers) + " |")
+        lines.append("| " + " | ".join(":---:" for _ in headers) + " |")
+        for w in snapshot.wellness_7d:
+            load_cell = (
+                f"{w.ctl:.1f} / {w.atl:.1f} / {_fmt_signed(w.tsb, 1)}"
+                if w.ctl is not None and w.atl is not None
+                else "—"
+            )
+            cells = [
+                f"`{w.date.isoformat()}`",
+                _fmt_num(w.rhr_bpm, 0),
+                _fmt_num(w.sleep_hours, 2),
+                _fmt_num(w.sleep_score, 0),
+                w.sleep_quality_label,
+                f"{w.steps:,}" if w.steps is not None else "—",
+                load_cell,
+            ]
+            if has_hrv:
+                cells.insert(1, _fmt_num(w.hrv_ms, 1))
+            if has_spo2:
+                cells.append(_fmt_num(w.spo2_pct, 1))
+            lines.append("| " + " | ".join(cells) + " |")
+        lines.append("")
+
+    # =========================================================================
+    # MỤC 2: Xu hướng Sinh trắc học & Giấc ngủ (Tuần này vs Tuần trước + Nền 30d)
+    # =========================================================================
+    lines.append("## 2. Xu Hướng Sinh Trắc Học & Giấc Ngủ (Tuần Này vs Tuần Trước & Nền 30 Ngày)")
+    lines.append("")
+    lines.append(
+        "| Chỉ số | Tuần này (7d) | Tuần trước (8-14d) | Thay đổi WoW | Nền 30 ngày (±SD) | Lệch vs Nền 30d | Đánh giá |"
+    )
+    lines.append("| :--- | :---: | :---: | :---: | :---: | :---: | :--- |")
+
+    for key, comp in snapshot.biometric_baselines.items():
+        decimals = 0 if key == "steps" else 1
+        baseline_str = _fmt_num(comp.avg_30d, decimals, f" {comp.unit}")
+        if comp.avg_30d is not None and comp.std_30d is not None:
+            baseline_str += f" (±{comp.std_30d:.{decimals}f})"
+        wow_str = _fmt_delta_pair(comp.wow_delta_abs, comp.wow_delta_pct, decimals)
+        base_delta_str = _fmt_delta_pair(comp.delta_abs, comp.delta_pct, decimals)
+        lines.append(
+            f"| **{comp.metric_name}** | {_fmt_num(comp.avg_7d, decimals, f' {comp.unit}')} "
+            f"| {_fmt_num(comp.avg_prev_7d, decimals, f' {comp.unit}')} | {wow_str} "
+            f"| {baseline_str} | {base_delta_str} | {comp.interpretation} |"
+        )
+    lines.append("")
+    if snapshot.unavailable_metrics:
+        lines.append(
+            f"> _Ghi chú đồng bộ: Cổng Huawei Health → Intervals.icu hiện không xuất "
+            f"{', '.join(f'`{m}`' for m in snapshot.unavailable_metrics)}; các trường rỗng đã được ẩn tự động._"
+        )
+        lines.append("")
+
+    # =========================================================================
+    # MỤC 3: Tổng quan Vận động Đa môn (Tuần này vs Tuần trước - WoW)
+    # =========================================================================
+    ms_w = snapshot.multisport_wow
+    lines.append("## 3. Tổng Quan Vận Động Đa Môn (Tuần Này vs Tuần Trước — WoW)")
+    lines.append("")
+    lines.append(
+        f"- **Số ngày có tập luyện:** `{ms_w.active_days_curr}/7 ngày` (Tuần trước: `{ms_w.active_days_prev}/7 ngày`) "
+        f"| **Tổng số buổi tập:** `{ms_w.sessions_curr} buổi` (`{_fmt_signed(float(ms_w.sessions_delta), 0)} buổi`)"
+    )
+    lines.append(
+        f"- **Tổng thời lượng vận động:** `{_fmt_hours_mins(ms_w.duration_min_curr)}` (`{_fmt_signed(ms_w.duration_delta_pct, 1, '%')}` WoW) "
+        f"| **Tổng Calo tập luyện:** `{ms_w.calories_curr:,.0f} kcal` (`{_fmt_signed(ms_w.calories_delta_pct, 1, '%')}` WoW) "
+        f"| **Tổng tải ICU Load:** `{ms_w.load_curr:.0f}` (`{_fmt_signed(ms_w.load_delta_pct, 1, '%')}` WoW)"
+    )
+    lines.append("")
+    lines.extend(_render_multisport_table(ms_w, "7d", "Trước"))
+    lines.append("")
+
+    # =========================================================================
+    # MỤC 4: Kiểm toán Bơi lội gọn nhẹ (Swim Debug Audit - 7 Ngày)
+    # =========================================================================
+    s7 = snapshot.swim_summary_7d
+    lines.append("## 4. Kiểm Toán Bơi Lội Gọn Nhẹ (Swim Debug Audit — 7 Ngày)")
+    lines.append("")
+    if not snapshot.swim_sessions_7d:
+        lines.append("_Không có buổi bơi bể nào trong 7 ngày gần nhất._")
+        lines.append("")
+    else:
+        lines.append(
+            f"- **Tổng kết tuần bơi:** `{s7.sessions_count} buổi` | Cự ly thực: **`{s7.true_total_distance_m:.0f} m`** "
+            f"(đồng hồ báo `{s7.raw_total_distance_m:.0f} m`, đã lọc `-{s7.phantom_distance_removed_m:.0f} m / {s7.phantom_laps_removed} vòng ảo`) "
+            f"| True Pace TB: **`{s7.avg_true_pace_per_100m_str}/100m`** | Strokes/25m: `{_fmt_num(s7.avg_true_strokes_per_25m, 1)}` "
+            f"| True SWOLF: **`{_fmt_num(s7.avg_true_swolf, 1)}`**"
+        )
+        lines.append("")
+        lines.append(
+            "| Thời điểm | Buổi bơi | Kiểu bơi | Raw → True (m) | Vòng ảo | True Pace (/100m) | Strokes/25m | SWOLF | HR TB | Ghi chú kiểm toán |"
+        )
+        lines.append("| :---: | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |")
+
+        for sess in snapshot.swim_sessions_7d:
+            dt_str = f"{sess.session_date.isoformat()} {sess.start_time.strftime('%H:%M')}"
+            dist_cell = f"{sess.raw_distance_m:.0f} → **{sess.true_distance_m:.0f}m**"
+            phantom_cell = (
+                f"-{sess.phantom_laps_count} ({', '.join(f'#{p.lap_index}' for p in sess.phantom_laps)})"
+                if sess.phantom_laps
+                else "0"
+            )
+            short_note = (
+                sess.debug_notes[-1]
+                if len(sess.debug_notes) > 1
+                else (sess.debug_notes[0] if sess.debug_notes else "Ổn định")
+            )
+            lines.append(
+                f"| `{dt_str}` | {sess.name} | `{sess.primary_stroke}` | {dist_cell} "
+                f"| {phantom_cell} | **{sess.true_pace_per_100m_str}** "
+                f"| {_fmt_num(sess.true_strokes_per_25m, 1)} | **{_fmt_num(sess.true_swolf, 1)}** "
+                f"| {_fmt_num(sess.avg_hr_bpm, 0)} | {short_note} |"
+            )
+        lines.append("")
+
+    # =========================================================================
+    # MỤC 5: Xu hướng Sức khỏe Toàn tháng (Tháng này vs Tháng trước - MoM)
+    # =========================================================================
+    ms_m = snapshot.multisport_mom
+    if snapshot.is_first_monday_of_month:
+        lines.append(
+            f"## 5. Xu Hướng Sức Khỏe Toàn Tháng Đầy Đủ ({snapshot.month_curr_label} vs {snapshot.month_prev_label} — MoM)"
+        )
+        lines.append("")
+        lines.append(
+            "> **Chế độ Báo cáo Đầu Tháng (`IS_FIRST_MONDAY_OF_MONTH = True`):** "
+            "Xuất đầy đủ phân tích sinh trắc học và khối lượng vận động đa môn của toàn tháng."
+        )
+        lines.append("")
+        lines.append("### 5.1. Sinh Trắc Học & Giấc Ngủ Toàn Tháng (MoM)")
+        lines.append("")
+        lines.append(
+            f"| Chỉ số | {snapshot.month_curr_label} | {snapshot.month_prev_label} | Thay đổi MoM | Số ngày | Đánh giá |"
+        )
+        lines.append("| :--- | :---: | :---: | :---: | :---: | :--- |")
+        for key, mc in snapshot.monthly_biometrics.items():
+            decimals = 0 if key == "steps" else 1
+            mom_str = _fmt_delta_pair(mc.mom_delta_abs, mc.mom_delta_pct, decimals)
+            lines.append(
+                f"| **{mc.metric_name}** | {_fmt_num(mc.avg_curr_month, decimals, f' {mc.unit}')} "
+                f"| {_fmt_num(mc.avg_prev_month, decimals, f' {mc.unit}')} | {mom_str} "
+                f"| {mc.days_curr}/{mc.days_prev} | {mc.interpretation} |"
+            )
+        lines.append("")
+
+        lines.append("### 5.2. Vận Động Đa Môn Toàn Tháng (MoM)")
+        lines.append("")
+        lines.extend(
+            _render_multisport_table(
+                ms_m, snapshot.month_curr_label, snapshot.month_prev_label
+            )
+        )
+        lines.append("")
+
+        sc_m = snapshot.swim_summary_curr_month
+        sp_m = snapshot.swim_summary_prev_month
+        lines.append("### 5.3. Hiệu Suất Bơi Lội Đã Làm Sạch Toàn Tháng (MoM)")
+        lines.append("")
+        lines.append(
+            f"- **{snapshot.month_curr_label}:** `{sc_m.sessions_count} buổi` | True Distance: **`{sc_m.true_total_distance_m:.0f} m`** "
+            f"(đã lọc `-{sc_m.phantom_distance_removed_m:.0f} m`) | True Pace: **`{sc_m.avg_true_pace_per_100m_str}/100m`** "
+            f"| True SWOLF: **`{_fmt_num(sc_m.avg_true_swolf, 1)}`**"
+        )
+        lines.append(
+            f"- **{snapshot.month_prev_label}:** `{sp_m.sessions_count} buổi` | True Distance: `{sp_m.true_total_distance_m:.0f} m` "
+            f"(đã lọc `-{sp_m.phantom_distance_removed_m:.0f} m`) | True Pace: `{sp_m.avg_true_pace_per_100m_str}/100m` "
+            f"| True SWOLF: `{_fmt_num(sp_m.avg_true_swolf, 1)}`"
+        )
+        lines.append("")
+    else:
+        lines.append(
+            f"## 5. Tóm Tắt Xu Hướng Toàn Tháng ({snapshot.month_curr_label} vs {snapshot.month_prev_label} — MoM)"
+        )
+        lines.append("")
+        lines.append(
+            "> _Bảng tóm tắt gọn định kỳ hàng tuần (`IS_FIRST_MONDAY_OF_MONTH = False`). "
+            "Báo cáo phân rã chi tiết từng môn toàn tháng sẽ tự động bung đầy đủ vào sáng Thứ Hai đầu tiên của tháng._"
+        )
+        lines.append("")
+        lines.append(
+            f"| Hạng mục Toàn Tháng | {snapshot.month_curr_label} | {snapshot.month_prev_label} | Chênh lệch MoM |"
+        )
+        lines.append("| :--- | :---: | :---: | :---: |")
+
+        compact_keys = ("rhr_bpm", "sleep_total_min", "sleep_score", "steps", "weight_kg", "ctl", "tsb")
+        for key in compact_keys:
+            mc = snapshot.monthly_biometrics.get(key)
+            if not mc:
+                continue
+            decimals = 0 if key == "steps" else 1
+            lines.append(
+                f"| **{mc.metric_name}** | {_fmt_num(mc.avg_curr_month, decimals, f' {mc.unit}')} "
+                f"| {_fmt_num(mc.avg_prev_month, decimals, f' {mc.unit}')} "
+                f"| {_fmt_delta_pair(mc.mom_delta_abs, mc.mom_delta_pct, decimals)} |"
+            )
+
+        lines.append(
+            f"| **Tổng buổi tập đa môn** | **{ms_m.sessions_curr} buổi** ({ms_m.active_days_curr} ngày) "
+            f"| {ms_m.sessions_prev} buổi ({ms_m.active_days_prev} ngày) "
+            f"| {_fmt_signed(float(ms_m.sessions_delta), 0)} buổi |"
+        )
+        lines.append(
+            f"| **Tổng thời lượng tập đa môn** | **{_fmt_hours_mins(ms_m.duration_min_curr)}** "
+            f"| {_fmt_hours_mins(ms_m.duration_min_prev)} "
+            f"| {_fmt_signed(ms_m.duration_delta_pct, 1, '%')} |"
+        )
+        lines.append(
+            f"| **Tổng Calo tập luyện** | **{ms_m.calories_curr:,.0f} kcal** "
+            f"| {ms_m.calories_prev:,.0f} kcal "
+            f"| {_fmt_signed(ms_m.calories_delta_pct, 1, '%')} |"
+        )
+        lines.append(
+            f"| **Tổng tải vận động (ICU Load)** | **{ms_m.load_curr:.0f}** "
+            f"| {ms_m.load_prev:.0f} "
+            f"| {_fmt_signed(ms_m.load_delta_pct, 1, '%')} |"
+        )
+        sc_m = snapshot.swim_summary_curr_month
+        sp_m = snapshot.swim_summary_prev_month
+        lines.append(
+            f"| **Cự ly bơi thực tế (True Swim)** | **{sc_m.true_total_distance_m:.0f} m** (SWOLF {_fmt_num(sc_m.avg_true_swolf, 1)}) "
+            f"| {sp_m.true_total_distance_m:.0f} m (SWOLF {_fmt_num(sp_m.avg_true_swolf, 1)}) "
+            f"| {_fmt_signed(sc_m.true_total_distance_m - sp_m.true_total_distance_m, 0, ' m')} |"
+        )
+        lines.append("")
+
+    # =========================================================================
+    # MỤC 6: Hướng dẫn dành cho Gemini Spark
+    # =========================================================================
+    lines.append("## 6. Hướng Dẫn Phân Tích Dành Cho Gemini Spark (Monday Health Briefing)")
+    lines.append("")
+    lines.append(
+        "1. **Góc nhìn Sức khỏe Tổng thể & Cân bằng Đa môn:** Đánh giá sự phối hợp tải giữa các nhóm môn "
+        "(Gym/Workout kháng lực, HIIT, Cầu lông, Đạp xe, Bơi lội, Đi bộ) trong Mục 3 so với tuần trước (WoW) "
+        "và tác động lên RHR, Giấc ngủ & Form (`TSB`)."
+    )
+    lines.append(
+        "2. **Chất lượng Bơi lội (Swim Debug):** Dùng số liệu đã khử vòng ảo ở Mục 4 (`True Distance`, `True Pace`, `True SWOLF`) "
+        "để nhận xét độ ổn định kỹ thuật bơi ếch trong vai trò môn bổ trợ tim mạch & phục hồi khớp."
+    )
+    if snapshot.is_first_monday_of_month:
+        lines.append(
+            "3. **Tổng kết Chiến lược Đầu Tháng (`IS_FIRST_MONDAY_OF_MONTH = True`):** Dựa vào Mục 5 để tổng kết bức tranh "
+            f"toàn diện của {snapshot.month_curr_label} so với {snapshot.month_prev_label} và đề xuất mục tiêu tháng mới."
+        )
+    else:
+        lines.append(
+            f"3. **Khuyến nghị Tuần tới:** Đề xuất phân bổ buổi tập đa môn và giấc ngủ dựa trên trạng thái "
+            f"`{snapshot.recovery_status.value}` (`{snapshot.recovery_score}/100`)."
+        )
+    lines.append("")
+    return "\n".join(lines)
+
+
+def export_snapshot_locally(
+    snapshot: WeeklySnapshot,
+    export_dir: Path,
+    md_filename: str,
+    json_filename: str,
+) -> tuple[Path, Path]:
+    """Write clean Markdown and JSON snapshot files to local disk."""
+    export_dir.mkdir(parents=True, exist_ok=True)
+    md_path = export_dir / md_filename
+    json_path = export_dir / json_filename
+
+    md_content = render_markdown_report(snapshot)
+    json_content = snapshot.model_dump_json(indent=2)
+
+    md_path.write_text(md_content, encoding="utf-8")
+    json_path.write_text(json_content, encoding="utf-8")
+
+    logger.info("Saved local Markdown report to %s", md_path)
+    logger.info("Saved local JSON snapshot to %s", json_path)
+    return md_path, json_path
+
+
+def _load_service_account_info(settings: Settings) -> dict[str, Any]:
+    """Parse Google Service Account dictionary from raw/base64 JSON env or file path."""
+    raw_secret = settings.gdrive_service_account_json.get_secret_value().strip()
+    if raw_secret:
+        if raw_secret.startswith("{"):
+            return json.loads(raw_secret)
+        decoded = base64.b64decode(raw_secret).decode("utf-8")
+        return json.loads(decoded)
+
+    if settings.gdrive_service_account_file:
+        sa_path = settings.gdrive_service_account_file.expanduser()
+        if sa_path.is_file():
+            return json.loads(sa_path.read_text(encoding="utf-8"))
+
+    raise ValueError("Unable to load Google Service Account credentials.")
+
+
+class GoogleDriveExporter:
+    """Uploads and overwrites fixed report files in a target Google Drive folder."""
+
+    def __init__(self, settings: Settings, drive_service: Any | None = None) -> None:
+        self.settings = settings
+        self.folder_id = settings.gdrive_folder_id.strip()
+        if drive_service is not None:
+            self._service = drive_service
+        else:
+            sa_info = _load_service_account_info(settings)
+            creds = service_account.Credentials.from_service_account_info(
+                sa_info, scopes=DRIVE_SCOPES
+            )
+            self._service = build(
+                "drive", "v3", credentials=creds, cache_discovery=False
+            )
+
+    def upload_or_overwrite(
+        self, local_path: Path, remote_filename: str, mime_type: str
+    ) -> str:
+        """Overwrite existing file by name in target Drive folder, or create if absent."""
+        escaped_name = remote_filename.replace("'", "\\'")
+        query = (
+            f"'{self.folder_id}' in parents and "
+            f"name = '{escaped_name}' and trashed = false"
+        )
+        search_resp = (
+            self._service.files()
+            .list(
+                q=query,
+                spaces="drive",
+                fields="files(id, name)",
+                supportsAllDrives=True,
+                includeItemsFromAllDrives=True,
+            )
+            .execute()
+        )
+        existing_files = search_resp.get("files", [])
+        media = MediaFileUpload(str(local_path), mimetype=mime_type, resumable=False)
+
+        if existing_files:
+            target_id = existing_files[0]["id"]
+            updated = (
+                self._service.files()
+                .update(
+                    fileId=target_id,
+                    media_body=media,
+                    supportsAllDrives=True,
+                    fields="id, name",
+                )
+                .execute()
+            )
+            logger.info(
+                "Overwrote existing Google Drive file '%s' (fileId=%s).",
+                remote_filename,
+                updated.get("id"),
+            )
+            return str(updated["id"])
+
+        try:
+            created = (
+                self._service.files()
+                .create(
+                    body={"name": remote_filename, "parents": [self.folder_id]},
+                    media_body=media,
+                    supportsAllDrives=True,
+                    fields="id, name",
+                )
+                .execute()
+            )
+        except HttpError as exc:
+            if exc.resp.status == 403 and "storageQuotaExceeded" in str(exc):
+                raise RuntimeError(
+                    f"Google Drive từ chối tạo mới '{remote_filename}' do Service Account không có quota riêng trên My Drive cá nhân. "
+                    f"Hãy tạo sẵn 1 file trống trùng tên '{remote_filename}' trong thư mục Drive ({self.folder_id}) bằng tài khoản Google cá nhân "
+                    f"của bạn để Service Account ghi đè (files.update) vĩnh viễn không tốn quota."
+                ) from exc
+            raise
+
+        logger.info(
+            "Created new Google Drive file '%s' in folder %s (fileId=%s).",
+            remote_filename,
+            self.folder_id,
+            created.get("id"),
+        )
+        return str(created["id"])
+
+    def publish_snapshot_files(self, md_path: Path, json_path: Path) -> dict[str, str]:
+        """Upload both Markdown and JSON reports to the configured Google Drive folder."""
+        md_id = self.upload_or_overwrite(
+            local_path=md_path,
+            remote_filename=self.settings.gdrive_report_md_filename,
+            mime_type="text/markdown",
+        )
+        json_id = self.upload_or_overwrite(
+            local_path=json_path,
+            remote_filename=self.settings.gdrive_report_json_filename,
+            mime_type="application/json",
+        )
+        return {"markdown_file_id": md_id, "json_file_id": json_id}

@@ -1,0 +1,852 @@
+"""Biometric & Multi-Sport Analyzer: WoW, MoM, 30d rolling baselines, and readiness flagging."""
+
+from __future__ import annotations
+
+import statistics
+from collections import defaultdict
+from datetime import date, datetime, timedelta, timezone, tzinfo
+from typing import Callable, Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from src.models import (
+    ActivityRecord,
+    CleanedSwimSession,
+    MetricComparison,
+    MonthlyMetricComparison,
+    MultiSportPeriodComparison,
+    RecoveryStatus,
+    SportGroupComparison,
+    SwimPeriodSummary,
+    TrainingLoadSnapshot,
+    WeeklySnapshot,
+    Wellness,
+    format_pace_mmss,
+)
+
+VN_TZ_NAME = "Asia/Ho_Chi_Minh"
+
+
+def get_vn_timezone() -> tzinfo:
+    """Return Asia/Ho_Chi_Minh timezone (UTC+7), falling back safely on Windows without tzdata."""
+    try:
+        return ZoneInfo(VN_TZ_NAME)
+    except ZoneInfoNotFoundError:
+        return timezone(timedelta(hours=7), name=VN_TZ_NAME)
+
+
+def current_date_vn() -> date:
+    """Return current calendar date in Asia/Ho_Chi_Minh (UTC+7)."""
+    return datetime.now(get_vn_timezone()).date()
+
+
+def check_is_first_monday_of_month(target_date: date) -> bool:
+    """Return True if target_date is a Monday (weekday 0) and day of month is 1..7."""
+    return target_date.weekday() == 0 and 1 <= target_date.day <= 7
+
+
+def _pct_change(curr: float | None, prev: float | None) -> float | None:
+    if curr is None or prev is None or abs(prev) < 0.5:
+        return None
+    return round(((curr - prev) / abs(prev)) * 100.0, 1)
+
+
+class BiometricAnalyzer:
+    """Computes holistic Wellness & Multi-Sport trends (WoW, MoM, 30d Baseline) and Readiness."""
+
+    def _compare_weekly_and_baseline(
+        self,
+        *,
+        metric_name: str,
+        unit: str,
+        records_curr_7d: list[Wellness],
+        records_prev_7d: list[Wellness],
+        records_30d: list[Wellness],
+        extractor: Callable[[Wellness], float | int | None],
+        polarity: Literal["higher_better", "lower_better", "neutral"],
+    ) -> MetricComparison:
+        vals_7d = [float(v) for r in records_curr_7d if (v := extractor(r)) is not None]
+        vals_prev_7d = [float(v) for r in records_prev_7d if (v := extractor(r)) is not None]
+        vals_30d = [float(v) for r in records_30d if (v := extractor(r)) is not None]
+
+        avg_7d = round(statistics.mean(vals_7d), 2) if vals_7d else None
+        avg_prev_7d = round(statistics.mean(vals_prev_7d), 2) if vals_prev_7d else None
+        avg_30d = round(statistics.mean(vals_30d), 2) if vals_30d else None
+
+        std_30d: float | None = None
+        if len(vals_30d) >= 2:
+            std_30d = round(statistics.stdev(vals_30d), 2)
+        elif len(vals_30d) == 1:
+            std_30d = 0.0
+
+        wow_delta_abs: float | None = None
+        wow_delta_pct: float | None = None
+        if avg_7d is not None and avg_prev_7d is not None:
+            wow_delta_abs = round(avg_7d - avg_prev_7d, 2)
+            wow_delta_pct = _pct_change(avg_7d, avg_prev_7d)
+
+        delta_abs: float | None = None
+        delta_pct: float | None = None
+        z_score: float | None = None
+        if avg_7d is not None and avg_30d is not None:
+            delta_abs = round(avg_7d - avg_30d, 2)
+            delta_pct = _pct_change(avg_7d, avg_30d)
+            if std_30d is not None and std_30d > 0:
+                z_score = round((avg_7d - avg_30d) / std_30d, 2)
+
+        interpretation = self._interpret_delta(delta_abs, delta_pct, z_score, polarity)
+        return MetricComparison(
+            metric_name=metric_name,
+            unit=unit,
+            avg_7d=avg_7d,
+            avg_prev_7d=avg_prev_7d,
+            wow_delta_abs=wow_delta_abs,
+            wow_delta_pct=wow_delta_pct,
+            avg_30d=avg_30d,
+            std_30d=std_30d,
+            delta_abs=delta_abs,
+            delta_pct=delta_pct,
+            z_score=z_score,
+            days_7d=len(vals_7d),
+            days_prev_7d=len(vals_prev_7d),
+            days_30d=len(vals_30d),
+            interpretation=interpretation,
+        )
+
+    def _compare_monthly_metric(
+        self,
+        *,
+        metric_name: str,
+        unit: str,
+        records_curr: list[Wellness],
+        records_prev: list[Wellness],
+        extractor: Callable[[Wellness], float | int | None],
+        polarity: Literal["higher_better", "lower_better", "neutral"],
+    ) -> MonthlyMetricComparison:
+        vals_curr = [float(v) for r in records_curr if (v := extractor(r)) is not None]
+        vals_prev = [float(v) for r in records_prev if (v := extractor(r)) is not None]
+
+        avg_curr = round(statistics.mean(vals_curr), 2) if vals_curr else None
+        avg_prev = round(statistics.mean(vals_prev), 2) if vals_prev else None
+
+        delta_abs: float | None = None
+        delta_pct: float | None = None
+        if avg_curr is not None and avg_prev is not None:
+            delta_abs = round(avg_curr - avg_prev, 2)
+            delta_pct = _pct_change(avg_curr, avg_prev)
+
+        interpretation = self._interpret_delta(delta_abs, delta_pct, None, polarity)
+        return MonthlyMetricComparison(
+            metric_name=metric_name,
+            unit=unit,
+            avg_curr_month=avg_curr,
+            avg_prev_month=avg_prev,
+            mom_delta_abs=delta_abs,
+            mom_delta_pct=delta_pct,
+            days_curr=len(vals_curr),
+            days_prev=len(vals_prev),
+            interpretation=interpretation,
+        )
+
+    @staticmethod
+    def _interpret_delta(
+        delta_abs: float | None,
+        delta_pct: float | None,
+        z_score: float | None,
+        polarity: Literal["higher_better", "lower_better", "neutral"],
+    ) -> str:
+        if delta_abs is None:
+            return "Chưa đủ dữ liệu"
+
+        pct_mag = abs(delta_pct) if delta_pct is not None else 0.0
+
+        if polarity == "neutral":
+            if pct_mag >= 15.0 or (z_score is not None and z_score >= 0.8):
+                return (
+                    "Tăng cao hơn kỳ đối chiếu"
+                    if delta_abs > 0
+                    else "Giảm nhẹ so với kỳ đối chiếu"
+                )
+            return "Duy trì ổn định"
+
+        if pct_mag < 3.0 or (pct_mag < 4.5 and (z_score is None or abs(z_score) < 0.85)):
+            return "Ổn định quanh nền chuẩn"
+
+        is_favorable = (
+            delta_abs > 0 if polarity == "higher_better" else delta_abs < 0
+        )
+        if is_favorable:
+            if pct_mag >= 8.0 or (z_score is not None and abs(z_score) >= 1.0):
+                return "Cải thiện rõ rệt"
+            return "Xu hướng tích cực nhẹ"
+
+        if pct_mag >= 12.0 or (z_score is not None and abs(z_score) >= 1.2):
+            return "Biến động bất lợi rõ (cần lưu ý)"
+        return "Lệch nhẹ theo hướng bất lợi"
+
+    @staticmethod
+    def summarize_swim_period(sessions: list[CleanedSwimSession]) -> SwimPeriodSummary:
+        """Aggregate cleaned swim sessions over a window using distance-weighted pace."""
+        if not sessions:
+            return SwimPeriodSummary()
+
+        raw_dist = round(sum(s.raw_distance_m for s in sessions), 2)
+        true_dist = round(sum(s.true_distance_m for s in sessions), 2)
+        phantom_dist = round(
+            sum(max(0.0, s.raw_distance_m - s.true_distance_m) for s in sessions), 2
+        )
+        phantom_laps = sum(s.phantom_laps_count for s in sessions)
+        moving_time = round(sum(s.true_moving_time_sec for s in sessions), 2)
+        total_load = round(sum(s.training_load or 0.0 for s in sessions), 1)
+
+        avg_pace_sec: float | None = None
+        if true_dist > 0 and moving_time > 0:
+            avg_pace_sec = round((moving_time / true_dist) * 100.0, 2)
+
+        stroke_sessions = [
+            s for s in sessions if s.true_strokes_per_25m is not None and s.true_distance_m > 0
+        ]
+        avg_strokes: float | None = None
+        if stroke_sessions:
+            total_w = sum(s.true_distance_m for s in stroke_sessions)
+            avg_strokes = round(
+                sum((s.true_strokes_per_25m or 0.0) * s.true_distance_m for s in stroke_sessions)
+                / total_w,
+                1,
+            )
+
+        swolf_sessions = [
+            s for s in sessions if s.true_swolf is not None and s.true_distance_m > 0
+        ]
+        avg_swolf: float | None = None
+        if swolf_sessions:
+            total_w = sum(s.true_distance_m for s in swolf_sessions)
+            avg_swolf = round(
+                sum((s.true_swolf or 0.0) * s.true_distance_m for s in swolf_sessions)
+                / total_w,
+                1,
+            )
+
+        return SwimPeriodSummary(
+            sessions_count=len(sessions),
+            raw_total_distance_m=raw_dist,
+            true_total_distance_m=true_dist,
+            phantom_distance_removed_m=phantom_dist,
+            phantom_laps_removed=phantom_laps,
+            total_moving_time_sec=moving_time,
+            avg_true_pace_per_100m_sec=avg_pace_sec,
+            avg_true_pace_per_100m_str=format_pace_mmss(avg_pace_sec),
+            avg_true_strokes_per_25m=avg_strokes,
+            avg_true_swolf=avg_swolf,
+            total_training_load=total_load,
+        )
+
+    @staticmethod
+    def summarize_multisport_comparison(
+        curr_acts: list[ActivityRecord],
+        prev_acts: list[ActivityRecord],
+        cleaned_swim_map: dict[str, CleanedSwimSession] | None = None,
+    ) -> MultiSportPeriodComparison:
+        """Group all sports into categories and compute WoW or MoM deltas."""
+        swim_map = cleaned_swim_map or {}
+
+        def _effective_dist_m(act: ActivityRecord) -> float:
+            if act.activity_id in swim_map:
+                return swim_map[act.activity_id].true_distance_m
+            return act.distance_m or 0.0
+
+        curr_by_group: dict[str, list[ActivityRecord]] = defaultdict(list)
+        prev_by_group: dict[str, list[ActivityRecord]] = defaultdict(list)
+
+        for act in curr_acts:
+            curr_by_group[act.sport_group].append(act)
+        for act in prev_acts:
+            prev_by_group[act.sport_group].append(act)
+
+        all_groups = set(curr_by_group.keys()) | set(prev_by_group.keys())
+        sport_rows: list[SportGroupComparison] = []
+
+        for grp in all_groups:
+            c_list = curr_by_group[grp]
+            p_list = prev_by_group[grp]
+
+            dur_c = round(sum(a.moving_time_sec for a in c_list) / 60.0, 1)
+            dur_p = round(sum(a.moving_time_sec for a in p_list) / 60.0, 1)
+
+            dist_km_c = round(sum(_effective_dist_m(a) for a in c_list) / 1000.0, 2)
+            dist_km_p = round(sum(_effective_dist_m(a) for a in p_list) / 1000.0, 2)
+
+            cal_c = round(sum(a.calories or 0.0 for a in c_list), 0)
+            cal_p = round(sum(a.calories or 0.0 for a in p_list), 0)
+
+            load_c = round(sum(a.icu_training_load or 0.0 for a in c_list), 1)
+            load_p = round(sum(a.icu_training_load or 0.0 for a in p_list), 1)
+
+            # Duration-weighted average HR for current period
+            hr_items = [
+                (a.avg_hr, max(a.moving_time_sec, 1.0))
+                for a in c_list
+                if a.avg_hr is not None and a.avg_hr > 0
+            ]
+            avg_hr_c: float | None = None
+            if hr_items:
+                total_w = sum(w for _, w in hr_items)
+                avg_hr_c = round(sum((hr or 0.0) * w for hr, w in hr_items) / total_w, 0)
+
+            sport_rows.append(
+                SportGroupComparison(
+                    sport_group=grp,
+                    sessions_curr=len(c_list),
+                    sessions_prev=len(p_list),
+                    duration_min_curr=dur_c,
+                    duration_min_prev=dur_p,
+                    duration_delta_pct=_pct_change(dur_c, dur_p),
+                    distance_km_curr=dist_km_c,
+                    distance_km_prev=dist_km_p,
+                    calories_curr=cal_c,
+                    calories_prev=cal_p,
+                    calories_delta_pct=_pct_change(cal_c, cal_p),
+                    load_curr=load_c,
+                    load_prev=load_p,
+                    load_delta_pct=_pct_change(load_c, load_p),
+                    avg_hr_curr=avg_hr_c,
+                )
+            )
+
+        sport_rows.sort(
+            key=lambda r: (r.load_curr, r.duration_min_curr, r.load_prev, r.duration_min_prev),
+            reverse=True,
+        )
+
+        tot_dur_c = round(sum(a.moving_time_sec for a in curr_acts) / 60.0, 1)
+        tot_dur_p = round(sum(a.moving_time_sec for a in prev_acts) / 60.0, 1)
+        tot_cal_c = round(sum(a.calories or 0.0 for a in curr_acts), 0)
+        tot_cal_p = round(sum(a.calories or 0.0 for a in prev_acts), 0)
+        tot_load_c = round(sum(a.icu_training_load or 0.0 for a in curr_acts), 1)
+        tot_load_p = round(sum(a.icu_training_load or 0.0 for a in prev_acts), 1)
+
+        return MultiSportPeriodComparison(
+            sessions_curr=len(curr_acts),
+            sessions_prev=len(prev_acts),
+            sessions_delta=len(curr_acts) - len(prev_acts),
+            active_days_curr=len({a.activity_date for a in curr_acts}),
+            active_days_prev=len({a.activity_date for a in prev_acts}),
+            duration_min_curr=tot_dur_c,
+            duration_min_prev=tot_dur_p,
+            duration_delta_pct=_pct_change(tot_dur_c, tot_dur_p),
+            calories_curr=tot_cal_c,
+            calories_prev=tot_cal_p,
+            calories_delta_pct=_pct_change(tot_cal_c, tot_cal_p),
+            load_curr=tot_load_c,
+            load_prev=tot_load_p,
+            load_delta_pct=_pct_change(tot_load_c, tot_load_p),
+            by_sport=sport_rows,
+        )
+
+    @staticmethod
+    def _extract_training_load_snapshot(records_30d: list[Wellness]) -> TrainingLoadSnapshot:
+        if not records_30d:
+            return TrainingLoadSnapshot()
+        latest = records_30d[-1]
+        latest_vo2 = next(
+            (r.vo2max for r in reversed(records_30d) if r.vo2max is not None), None
+        )
+        latest_wt = next(
+            (r.weight_kg for r in reversed(records_30d) if r.weight_kg is not None), None
+        )
+        return TrainingLoadSnapshot(
+            latest_ctl=latest.ctl,
+            latest_atl=latest.atl,
+            latest_tsb=latest.tsb,
+            latest_acwr=latest.acwr,
+            latest_ramp_rate=latest.ramp_rate,
+            latest_vo2max=latest_vo2,
+            latest_weight_kg=latest_wt,
+        )
+
+    @staticmethod
+    def resolve_monthly_windows(
+        as_of_date: date,
+    ) -> tuple[
+        Literal["CALENDAR_MONTH", "ROLLING_30D"],
+        str,
+        date,
+        date,
+        str,
+        date,
+        date,
+    ]:
+        """Resolve Month-over-Month windows.
+
+        - Days 1..7 of month (e.g. First Monday): compare the just-completed calendar month
+          against the prior calendar month.
+        - Days 8..31: compare trailing 30 days [as_of-29..as_of] vs prior 30 days [as_of-59..as_of-30].
+        """
+        if 1 <= as_of_date.day <= 7:
+            curr_end = as_of_date.replace(day=1) - timedelta(days=1)
+            curr_start = curr_end.replace(day=1)
+            prev_end = curr_start - timedelta(days=1)
+            prev_start = prev_end.replace(day=1)
+            curr_label = f"Tháng {curr_start.month:02d}/{curr_start.year}"
+            prev_label = f"Tháng {prev_start.month:02d}/{prev_start.year}"
+            return (
+                "CALENDAR_MONTH",
+                curr_label,
+                curr_start,
+                curr_end,
+                prev_label,
+                prev_start,
+                prev_end,
+            )
+
+        curr_end = as_of_date
+        curr_start = as_of_date - timedelta(days=29)
+        prev_end = as_of_date - timedelta(days=30)
+        prev_start = as_of_date - timedelta(days=59)
+        return (
+            "ROLLING_30D",
+            "30 ngày gần nhất",
+            curr_start,
+            curr_end,
+            "30 ngày liền trước",
+            prev_start,
+            prev_end,
+        )
+
+    def evaluate_recovery(
+        self,
+        records_7d: list[Wellness],
+        baselines: dict[str, MetricComparison],
+        load_snapshot: TrainingLoadSnapshot,
+    ) -> tuple[RecoveryStatus, int, list[str], str]:
+        """Classify readiness from RHR, Sleep Duration/Score/Quality, CTL/ATL/TSB (+ optional HRV/SpO2)."""
+        if len(records_7d) < 3:
+            return (
+                RecoveryStatus.INSUFFICIENT_DATA,
+                50,
+                ["INSUFFICIENT_7D_WELLNESS_DATA"],
+                "Chưa đủ tối thiểu 3 ngày dữ liệu Wellness trong 7 ngày gần nhất để đánh giá phục hồi.",
+            )
+
+        score = 82
+        severe_flags: list[str] = []
+        negative_flags: list[str] = []
+        positive_flags: list[str] = []
+
+        # 1. RHR vs 30d Rolling Baseline
+        rhr = baselines.get("rhr_bpm")
+        if rhr and rhr.delta_abs is not None and rhr.delta_pct is not None:
+            if rhr.delta_abs >= 5.0 or rhr.delta_pct >= 10.0 or (
+                rhr.z_score is not None and rhr.z_score >= 1.8 and rhr.delta_abs >= 3.0
+            ):
+                severe_flags.append("RHR_SEVERELY_ELEVATED")
+                score -= 28
+            elif rhr.delta_abs >= 2.5 or rhr.delta_pct >= 5.0 or (
+                rhr.z_score is not None and rhr.z_score >= 1.2 and rhr.delta_abs >= 1.8
+            ):
+                negative_flags.append("RHR_ELEVATED")
+                score -= 16
+            elif rhr.delta_abs <= -1.2 or (
+                rhr.z_score is not None and rhr.z_score <= -0.8 and rhr.delta_abs <= -0.8
+            ):
+                positive_flags.append("RHR_IMPROVED")
+                score += 6
+
+        # 2. Sleep Duration
+        sleep_tot = baselines.get("sleep_total_min")
+        if sleep_tot and sleep_tot.avg_7d is not None:
+            if sleep_tot.avg_7d < 360.0:
+                severe_flags.append("SEVERE_SLEEP_DEBT")
+                score -= 22
+            elif sleep_tot.avg_7d < 395.0 or (
+                sleep_tot.delta_pct is not None and sleep_tot.delta_pct <= -12.0
+            ):
+                negative_flags.append("SLEEP_DEBT")
+                score -= 12
+            elif sleep_tot.avg_7d >= 440.0:
+                positive_flags.append("SLEEP_DURATION_OPTIMAL")
+                score += 5
+
+        # 3. Sleep Score & Quality
+        sleep_sc = baselines.get("sleep_score")
+        if sleep_sc and sleep_sc.avg_7d is not None:
+            if sleep_sc.avg_7d < 68.0:
+                severe_flags.append("POOR_SLEEP_SCORE")
+                score -= 18
+            elif sleep_sc.avg_7d < 75.0 or (
+                sleep_sc.delta_pct is not None and sleep_sc.delta_pct <= -8.0
+            ):
+                negative_flags.append("SLEEP_SCORE_DIP")
+                score -= 10
+            elif sleep_sc.avg_7d >= 80.0:
+                positive_flags.append("HIGH_SLEEP_SCORE")
+                score += 4
+
+        sleep_qual = baselines.get("sleep_quality")
+        if sleep_qual and sleep_qual.avg_7d is not None:
+            if sleep_qual.avg_7d >= 3.3:
+                negative_flags.append("POOR_SLEEP_QUALITY")
+                score -= 8
+            elif sleep_qual.avg_7d <= 2.3:
+                positive_flags.append("GOOD_SLEEP_QUALITY")
+                score += 3
+
+        # 4. Training Load Balance: CTL / ATL / TSB & ACWR
+        tsb = load_snapshot.latest_tsb
+        acwr = load_snapshot.latest_acwr
+        ctl = load_snapshot.latest_ctl
+        if tsb is not None:
+            if tsb <= -25.0 or (
+                tsb <= -18.0 and acwr is not None and acwr >= 1.85
+            ):
+                severe_flags.append("HIGH_ACUTE_FATIGUE_TSB")
+                score -= 20
+            elif tsb <= -12.0 or (
+                ctl is not None and ctl >= 10.0 and acwr is not None and acwr >= 1.75
+            ):
+                negative_flags.append("ELEVATED_TRAINING_LOAD_ATL")
+                score -= 10
+            elif -10.5 <= tsb <= 8.0 and (ctl is None or ctl >= 8.0):
+                positive_flags.append("BALANCED_TRAINING_FORM_TSB")
+                score += 4
+
+        # 5. Optional metrics (HRV, N3, REM, SpO2)
+        hrv = baselines.get("hrv_ms")
+        if hrv and hrv.delta_pct is not None:
+            if hrv.delta_pct <= -18.0 or (
+                hrv.z_score is not None and hrv.z_score <= -1.5 and hrv.delta_pct <= -10.0
+            ):
+                severe_flags.append("HRV_SEVERELY_SUPPRESSED")
+                score -= 28
+            elif hrv.delta_pct <= -10.0 or (
+                hrv.z_score is not None and hrv.z_score <= -1.0 and hrv.delta_pct <= -6.0
+            ):
+                negative_flags.append("HRV_SUPPRESSED")
+                score -= 16
+            elif hrv.delta_pct >= 5.0:
+                positive_flags.append("HRV_IMPROVED")
+                score += 8
+
+        sleep_n3 = baselines.get("sleep_n3_min")
+        if sleep_n3 and sleep_n3.avg_7d is not None:
+            if sleep_n3.avg_7d < 45.0 or (
+                sleep_n3.delta_pct is not None and sleep_n3.delta_pct <= -18.0
+            ):
+                negative_flags.append("DEEP_SLEEP_N3_DEFICIT")
+                score -= 10
+
+        sleep_rem = baselines.get("sleep_rem_min")
+        if sleep_rem and sleep_rem.avg_7d is not None:
+            if sleep_rem.avg_7d < 55.0 or (
+                sleep_rem.delta_pct is not None and sleep_rem.delta_pct <= -18.0
+            ):
+                negative_flags.append("REM_SLEEP_DEFICIT")
+                score -= 8
+
+        spo2 = baselines.get("spo2_pct")
+        if spo2 and spo2.avg_7d is not None:
+            if spo2.avg_7d < 94.0 or (
+                spo2.delta_abs is not None and spo2.delta_abs <= -2.0
+            ):
+                severe_flags.append("SPO2_LOW_WARNING")
+                score -= 25
+
+        score = max(0, min(100, score))
+
+        has_hrv_drop = (
+            "HRV_SUPPRESSED" in negative_flags
+            or "HRV_SEVERELY_SUPPRESSED" in severe_flags
+        )
+        has_rhr_rise = (
+            "RHR_ELEVATED" in negative_flags
+            or "RHR_SEVERELY_ELEVATED" in severe_flags
+        )
+        dual_autonomic_strain = has_hrv_drop and has_rhr_rise
+
+        if severe_flags or dual_autonomic_strain or len(negative_flags) >= 3:
+            status = RecoveryStatus.RED_FLAG
+            summary_vi = (
+                "CẢNH BÁO ĐỎ (RED_FLAG): Nhịp tim nghỉ (RHR), giấc ngủ hoặc tải cấp tính đa môn (ATL/TSB) "
+                "đang quá tải rõ rệt so với nền 30 ngày. Khuyến nghị giảm các buổi cường độ cao (HIIT/Cầu lông), "
+                "ưu tiên vận động hồi phục nhẹ và ngủ bù."
+            )
+        elif len(negative_flags) >= 1:
+            status = RecoveryStatus.STRAINED
+            summary_vi = (
+                "CĂNG THẲNG NHẸ (STRAINED): Tải tập luyện đa môn (ATL) hoặc chỉ số RHR/giấc ngủ "
+                "đang lệch nhẹ so với đường nền 30 ngày. Nên duy trì khối lượng Aerobic vừa phải, tránh tăng tải đột ngột."
+            )
+        elif positive_flags and score >= 85:
+            status = RecoveryStatus.OPTIMAL
+            summary_vi = (
+                "PHỤC HỒI TỐI ƯU (OPTIMAL): Nhịp tim nghỉ (RHR), thời lượng/điểm giấc ngủ và cân bằng tải đa môn "
+                "CTL/ATL/TSB đều rất tốt so với nền 30 ngày. Cơ thể sẵn sàng cho các buổi tập chủ đạo hoặc tăng khối lượng."
+            )
+        else:
+            status = RecoveryStatus.NORMAL
+            summary_vi = (
+                "ỔN ĐỊNH (NORMAL): Nhịp tim nghỉ (RHR), giấc ngủ và tải vận động đa môn (CTL/ATL/TSB) nằm trong "
+                "biên độ cân bằng của đường nền 30 ngày. Có thể duy trì lịch tập tiêu chuẩn."
+            )
+
+        all_flags = severe_flags + negative_flags + positive_flags
+        return status, score, all_flags, summary_vi
+
+    def build_weekly_snapshot(
+        self,
+        wellness_records: list[Wellness],
+        swim_sessions: list[CleanedSwimSession],
+        as_of_date: date | None = None,
+        activities: list[ActivityRecord] | None = None,
+        force_include_monthly: bool = False,
+    ) -> WeeklySnapshot:
+        """Compute holistic WoW, MoM, 30d baselines and Multi-Sport analytics."""
+        vn_tz = get_vn_timezone()
+        if as_of_date is None:
+            candidate_dates: list[date] = (
+                [r.date for r in wellness_records]
+                + [s.session_date for s in swim_sessions]
+                + ([a.activity_date for a in activities] if activities else [])
+            )
+            as_of_date = max(candidate_dates) if candidate_dates else current_date_vn()
+
+        is_first_monday = (
+            check_is_first_monday_of_month(as_of_date) or force_include_monthly
+        )
+
+        # Weekly windows (WoW + 30d rolling baseline)
+        window_7d_start = as_of_date - timedelta(days=6)
+        window_prev_7d_end = as_of_date - timedelta(days=7)
+        window_prev_7d_start = as_of_date - timedelta(days=13)
+        window_30d_start = as_of_date - timedelta(days=29)
+
+        # Monthly windows (MoM)
+        (
+            month_mode,
+            month_curr_label,
+            month_curr_start,
+            month_curr_end,
+            month_prev_label,
+            month_prev_start,
+            month_prev_end,
+        ) = self.resolve_monthly_windows(as_of_date)
+
+        # Fallback: synthesize swim ActivityRecords if caller did not supply `activities`
+        effective_activities: list[ActivityRecord]
+        if activities is not None:
+            effective_activities = sorted(activities, key=lambda a: a.start_date_local)
+        else:
+            effective_activities = [
+                ActivityRecord(
+                    activity_id=s.activity_id,
+                    start_date_local=s.start_time,
+                    activity_date=s.session_date,
+                    type="Swim",
+                    name=s.name,
+                    moving_time_sec=s.true_moving_time_sec,
+                    distance_m=s.true_distance_m,
+                    avg_hr=s.avg_hr_bpm,
+                    max_hr=s.max_hr_bpm,
+                    icu_training_load=s.training_load,
+                )
+                for s in swim_sessions
+            ]
+
+        cleaned_swim_map = {s.activity_id: s for s in swim_sessions}
+
+        # Slice Wellness windows
+        sorted_wellness = sorted(wellness_records, key=lambda r: r.date)
+        wellness_30d = [
+            r for r in sorted_wellness if window_30d_start <= r.date <= as_of_date
+        ]
+        wellness_7d = [r for r in wellness_30d if r.date >= window_7d_start]
+        wellness_prev_7d = [
+            r
+            for r in sorted_wellness
+            if window_prev_7d_start <= r.date <= window_prev_7d_end
+        ]
+        wellness_curr_month = [
+            r
+            for r in sorted_wellness
+            if month_curr_start <= r.date <= month_curr_end
+        ]
+        wellness_prev_month = [
+            r
+            for r in sorted_wellness
+            if month_prev_start <= r.date <= month_prev_end
+        ]
+
+        # Slice Multi-Sport Activity windows
+        acts_curr_7d = [
+            a
+            for a in effective_activities
+            if window_7d_start <= a.activity_date <= as_of_date
+        ]
+        acts_prev_7d = [
+            a
+            for a in effective_activities
+            if window_prev_7d_start <= a.activity_date <= window_prev_7d_end
+        ]
+        acts_curr_month = [
+            a
+            for a in effective_activities
+            if month_curr_start <= a.activity_date <= month_curr_end
+        ]
+        acts_prev_month = [
+            a
+            for a in effective_activities
+            if month_prev_start <= a.activity_date <= month_prev_end
+        ]
+
+        # Slice Cleaned Swim windows
+        sorted_swims = sorted(swim_sessions, key=lambda s: s.start_time)
+        swim_30d = [
+            s for s in sorted_swims if window_30d_start <= s.session_date <= as_of_date
+        ]
+        swim_7d = [s for s in swim_30d if s.session_date >= window_7d_start]
+        swim_curr_month = [
+            s
+            for s in sorted_swims
+            if month_curr_start <= s.session_date <= month_curr_end
+        ]
+        swim_prev_month = [
+            s
+            for s in sorted_swims
+            if month_prev_start <= s.session_date <= month_prev_end
+        ]
+
+        metric_specs: list[
+            tuple[
+                str,
+                str,
+                str,
+                Callable[[Wellness], float | int | None],
+                Literal["higher_better", "lower_better", "neutral"],
+            ]
+        ] = [
+            ("rhr_bpm", "Nhịp tim nghỉ (RHR)", "bpm", lambda r: r.rhr_bpm, "lower_better"),
+            (
+                "sleep_total_min",
+                "Tổng thời lượng ngủ",
+                "phút",
+                lambda r: r.sleep_total_min,
+                "higher_better",
+            ),
+            (
+                "sleep_score",
+                "Điểm giấc ngủ (Sleep Score)",
+                "điểm",
+                lambda r: r.sleep_score,
+                "higher_better",
+            ),
+            (
+                "sleep_quality",
+                "Chất lượng ngủ (1=Tốt..4=Kém)",
+                "mức",
+                lambda r: r.sleep_quality,
+                "lower_better",
+            ),
+            ("steps", "Số bước chân hàng ngày", "bước", lambda r: r.steps, "neutral"),
+            ("weight_kg", "Cân nặng cơ thể", "kg", lambda r: r.weight_kg, "neutral"),
+            ("vo2max", "VO2Max ước tính", "ml/kg/ph", lambda r: r.vo2max, "higher_better"),
+            ("ctl", "Fitness nền 42 ngày (CTL)", "load", lambda r: r.ctl, "higher_better"),
+            ("atl", "Tải mệt mỏi 7 ngày (ATL)", "load", lambda r: r.atl, "neutral"),
+            (
+                "tsb",
+                "Chỉ số Sung sức / Form (TSB)",
+                "điểm",
+                lambda r: r.tsb,
+                "higher_better",
+            ),
+            ("hrv_ms", "HRV (rMSSD)", "ms", lambda r: r.hrv_ms, "higher_better"),
+            (
+                "sleep_n3_min",
+                "Ngủ sâu (Stage N3)",
+                "phút",
+                lambda r: r.sleep_n3_min,
+                "higher_better",
+            ),
+            (
+                "sleep_rem_min",
+                "Ngủ REM",
+                "phút",
+                lambda r: r.sleep_rem_min,
+                "higher_better",
+            ),
+            ("spo2_pct", "SpO2 trung bình", "%", lambda r: r.spo2_pct, "higher_better"),
+        ]
+
+        baselines: dict[str, MetricComparison] = {}
+        monthly_biometrics: dict[str, MonthlyMetricComparison] = {}
+        unavailable_metrics: list[str] = []
+
+        for key, label, unit, extractor, polarity in metric_specs:
+            comp = self._compare_weekly_and_baseline(
+                metric_name=label,
+                unit=unit,
+                records_curr_7d=wellness_7d,
+                records_prev_7d=wellness_prev_7d,
+                records_30d=wellness_30d,
+                extractor=extractor,
+                polarity=polarity,
+            )
+            if comp.days_30d > 0:
+                baselines[key] = comp
+            elif key in {"hrv_ms", "sleep_n3_min", "sleep_rem_min", "spo2_pct"}:
+                unavailable_metrics.append(label)
+
+            m_comp = self._compare_monthly_metric(
+                metric_name=label,
+                unit=unit,
+                records_curr=wellness_curr_month,
+                records_prev=wellness_prev_month,
+                extractor=extractor,
+                polarity=polarity,
+            )
+            if m_comp.days_curr > 0 or m_comp.days_prev > 0:
+                monthly_biometrics[key] = m_comp
+
+        load_snapshot = self._extract_training_load_snapshot(wellness_30d)
+        status, score, flags, summary_vi = self.evaluate_recovery(
+            wellness_7d, baselines, load_snapshot
+        )
+
+        multisport_wow = self.summarize_multisport_comparison(
+            acts_curr_7d, acts_prev_7d, cleaned_swim_map
+        )
+        multisport_mom = self.summarize_multisport_comparison(
+            acts_curr_month, acts_prev_month, cleaned_swim_map
+        )
+
+        return WeeklySnapshot(
+            generated_at=datetime.now(vn_tz),
+            timezone_name=VN_TZ_NAME,
+            as_of_date=as_of_date,
+            is_first_monday_of_month=is_first_monday,
+            month_comparison_mode=month_mode,
+            window_7d_start=window_7d_start,
+            window_prev_7d_start=window_prev_7d_start,
+            window_prev_7d_end=window_prev_7d_end,
+            window_30d_start=window_30d_start,
+            month_curr_label=month_curr_label,
+            month_curr_start=month_curr_start,
+            month_curr_end=month_curr_end,
+            month_prev_label=month_prev_label,
+            month_prev_start=month_prev_start,
+            month_prev_end=month_prev_end,
+            recovery_status=status,
+            recovery_score=score,
+            status_flags=flags,
+            status_summary_vi=summary_vi,
+            training_load=load_snapshot,
+            unavailable_metrics=unavailable_metrics,
+            biometric_baselines=baselines,
+            monthly_biometrics=monthly_biometrics,
+            multisport_wow=multisport_wow,
+            multisport_mom=multisport_mom,
+            swim_summary_7d=self.summarize_swim_period(swim_7d),
+            swim_summary_30d=self.summarize_swim_period(swim_30d),
+            swim_summary_curr_month=self.summarize_swim_period(swim_curr_month),
+            swim_summary_prev_month=self.summarize_swim_period(swim_prev_month),
+            wellness_7d=wellness_7d,
+            swim_sessions_7d=swim_7d,
+        )

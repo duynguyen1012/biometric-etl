@@ -1,0 +1,27 @@
+# Git & IDE metadata
+.git/
+.github/
+.vscode/
+.idea/
+
+# Python virtual environments & caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Secrets & credentials (NEVER bake into container images)
+.env
+.env.*
+service_account.json
+*service_account*.json
+secrets/
+
+# Local SQLite databases, exports & static GitHub Pages artifacts
+*.db
+*.db-shm
+*.db-wal
+data/
+docs/
+tests/

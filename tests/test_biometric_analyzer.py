@@ -1,0 +1,385 @@
+"""Unit tests for Multi-Sport WoW/MoM Biometric Analyzer, SQLite `activities_all`, and Drive export."""
+
+from __future__ import annotations
+
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+
+from src.biometric_analyzer import BiometricAnalyzer, check_is_first_monday_of_month
+from src.config import Settings
+from src.drive_exporter import (
+    GoogleDriveExporter,
+    export_snapshot_locally,
+    render_markdown_report,
+)
+from src.models import (
+    ActivityRecord,
+    CleanedSwimSession,
+    RawSwimLap,
+    RecoveryStatus,
+    Wellness,
+)
+from src.storage import BiometricStorage
+
+
+def _make_huawei_wellness_series(
+    end_date: date,
+    days: int = 65,
+    *,
+    baseline_rhr: float = 52.0,
+    recent_rhr: float = 52.0,
+    recent_sleep_min: float = 450.0,
+    recent_sleep_score: float = 82.0,
+    recent_sleep_quality: int = 2,
+    ctl: float = 24.0,
+    atl: float = 28.0,
+) -> list[Wellness]:
+    """Generate synthetic wearable -> Intervals.icu records (HRV/SpO2/N3/REM = None)."""
+    records: list[Wellness] = []
+    start_date = end_date - timedelta(days=days - 1)
+    for i in range(days):
+        cur = start_date + timedelta(days=i)
+        is_recent = cur >= (end_date - timedelta(days=6))
+        jitter = (i % 3 - 1) * 0.5
+        records.append(
+            Wellness(
+                date=cur,
+                rhr_bpm=(recent_rhr if is_recent else baseline_rhr) + jitter,
+                sleep_total_min=recent_sleep_min if is_recent else 450.0,
+                sleep_score=recent_sleep_score if is_recent else 81.0,
+                sleep_quality=recent_sleep_quality if is_recent else 2,
+                steps=6500 if is_recent else 5500,
+                vo2max=48.0,
+                weight_kg=68.0,
+                ctl=ctl,
+                atl=atl,
+                ramp_rate=0.2,
+                hrv_ms=None,
+                spo2_pct=None,
+                sleep_n3_min=None,
+                sleep_rem_min=None,
+            )
+        )
+    return records
+
+
+def test_first_monday_detection_and_calendar_vs_rolling_mom() -> None:
+    """Verify First Monday of Month flag and Calendar Month vs Rolling 30d MoM window resolution."""
+    # 2026-11-02 is Monday (day=2) -> True
+    assert check_is_first_monday_of_month(date(2026, 11, 2)) is True
+    # 2026-12-07 is Monday (day=7) -> True
+    assert check_is_first_monday_of_month(date(2026, 12, 7)) is True
+    # 2026-11-09 is 2nd Monday (day=9) -> False
+    assert check_is_first_monday_of_month(date(2026, 11, 9)) is False
+    # 2026-11-01 is Sunday (day=1) -> False
+    assert check_is_first_monday_of_month(date(2026, 11, 1)) is False
+
+    analyzer = BiometricAnalyzer()
+    mode_cal, curr_lbl, cs, ce, prev_lbl, ps, pe = analyzer.resolve_monthly_windows(
+        date(2026, 12, 7)
+    )
+    assert mode_cal == "CALENDAR_MONTH"
+    assert curr_lbl == "Tháng 11/2026"
+    assert (cs, ce) == (date(2026, 11, 1), date(2026, 11, 30))
+    assert prev_lbl == "Tháng 10/2026"
+    assert (ps, pe) == (date(2026, 10, 1), date(2026, 10, 31))
+
+    mode_roll, _, r_cs, r_ce, _, r_ps, r_pe = analyzer.resolve_monthly_windows(
+        date(2026, 11, 29)
+    )
+    assert mode_roll == "ROLLING_30D"
+    assert (r_cs, r_ce) == (date(2026, 10, 31), date(2026, 11, 29))
+    assert (r_ps, r_pe) == (date(2026, 10, 1), date(2026, 10, 30))
+
+
+def test_multisport_wow_mom_and_markdown_modes() -> None:
+    """Verify Multi-Sport WoW/MoM aggregation and both compact vs full monthly Markdown rendering."""
+    analyzer = BiometricAnalyzer()
+    as_of = date(2026, 11, 29)  # Sunday -> is_first_monday_of_month = False by default
+    wellness = _make_huawei_wellness_series(
+        as_of,
+        days=65,
+        baseline_rhr=45.0,
+        recent_rhr=42.5,
+        recent_sleep_min=460.0,
+        recent_sleep_score=84.0,
+        ctl=14.0,
+        atl=19.0,
+    )
+
+    activities = [
+        # Current 7d (2026-11-23 .. 2026-11-29)
+        ActivityRecord(
+            activity_id="a_gym_1",
+            start_date_local=datetime(2026, 11, 28, 11, 30),
+            activity_date=date(2026, 11, 28),
+            type="Workout",
+            name="Lunch Workout",
+            moving_time_sec=3600.0,
+            calories=180.0,
+            avg_hr=105.0,
+            icu_training_load=15.0,
+        ),
+        ActivityRecord(
+            activity_id="a_hiit_1",
+            start_date_local=datetime(2026, 11, 29, 9, 0),
+            activity_date=date(2026, 11, 29),
+            type="HighIntensityIntervalTraining",
+            name="Morning HIIT",
+            moving_time_sec=1200.0,
+            calories=120.0,
+            avg_hr=135.0,
+            icu_training_load=12.0,
+        ),
+        ActivityRecord(
+            activity_id="a_swim_1",
+            start_date_local=datetime(2026, 11, 24, 17, 11),
+            activity_date=date(2026, 11, 24),
+            type="Swim",
+            name="Afternoon Swim",
+            moving_time_sec=1247.0,
+            distance_m=1100.0,  # Raw distance before swim reconciliation
+            calories=101.0,
+            avg_hr=128.0,
+            icu_training_load=10.0,
+        ),
+        # Previous 7d (2026-11-16 .. 2026-11-22)
+        ActivityRecord(
+            activity_id="a_bad_prev",
+            start_date_local=datetime(2026, 11, 18, 17, 0),
+            activity_date=date(2026, 11, 18),
+            type="Badminton",
+            name="Afternoon Badminton",
+            moving_time_sec=2400.0,
+            calories=280.0,
+            avg_hr=142.0,
+            icu_training_load=30.0,
+        ),
+        # Previous 30d window (2026-10-01 .. 2026-10-30)
+        ActivityRecord(
+            activity_id="a_ride_oct",
+            start_date_local=datetime(2026, 10, 15, 18, 0),
+            activity_date=date(2026, 10, 15),
+            type="Ride",
+            name="Evening Ride",
+            moving_time_sec=1800.0,
+            distance_m=8500.0,
+            calories=190.0,
+            avg_hr=125.0,
+            icu_training_load=18.0,
+        ),
+    ]
+
+    cleaned_swim = CleanedSwimSession(
+        activity_id="a_swim_1",
+        name="Afternoon Swim",
+        start_time=datetime(2026, 11, 24, 17, 11),
+        session_date=date(2026, 11, 24),
+        pool_length_m=25.0,
+        primary_stroke="breaststroke",
+        raw_distance_m=1100.0,
+        raw_moving_time_sec=1275.0,
+        raw_laps_count=44,
+        valid_laps_count=40,
+        phantom_laps_count=4,
+        true_distance_m=1000.0,
+        distance_error_m=100.0,
+        true_moving_time_sec=1247.0,
+        true_pace_per_100m_sec=124.7,
+        true_pace_per_100m_str="02:05",
+        true_strokes_per_25m=6.0,
+        true_swolf=37.2,
+        avg_hr_bpm=128.0,
+        training_load=10.0,
+    )
+
+    # 1. Normal week (IS_FIRST_MONDAY_OF_MONTH = False -> compact monthly summary)
+    snap_normal = analyzer.build_weekly_snapshot(
+        wellness,
+        [cleaned_swim],
+        as_of_date=as_of,
+        activities=activities,
+        force_include_monthly=False,
+    )
+    assert snap_normal.is_first_monday_of_month is False
+    assert snap_normal.recovery_status == RecoveryStatus.OPTIMAL
+    assert snap_normal.multisport_wow.sessions_curr == 3
+    assert snap_normal.multisport_wow.sessions_prev == 1
+    assert snap_normal.multisport_wow.calories_curr == pytest.approx(401.0)
+    # Verify swim distance in multi-sport reconciled to True Distance (1.00 km, not 1.10 km)
+    swim_grp = next(
+        g for g in snap_normal.multisport_wow.by_sport if "Bơi" in g.sport_group
+    )
+    assert swim_grp.distance_km_curr == pytest.approx(1.00)
+
+    # Verify WoW wellness delta (6500 steps this week vs 5500 prev week = +1000)
+    assert snap_normal.biometric_baselines["steps"].wow_delta_abs == pytest.approx(1000.0)
+
+    md_normal = render_markdown_report(snap_normal)
+    assert "`IS_FIRST_MONDAY_OF_MONTH`:** `False`" in md_normal
+    assert "Tóm Tắt Xu Hướng Toàn Tháng" in md_normal
+    assert "| **HRV (rMSSD)** |" not in md_normal
+
+    # 2. Forced Monthly mode (--include-monthly -> full Section 5.1, 5.2, 5.3)
+    snap_monthly = analyzer.build_weekly_snapshot(
+        wellness,
+        [cleaned_swim],
+        as_of_date=as_of,
+        activities=activities,
+        force_include_monthly=True,
+    )
+    assert snap_monthly.is_first_monday_of_month is True
+    md_monthly = render_markdown_report(snap_monthly)
+    assert "`IS_FIRST_MONDAY_OF_MONTH`:** `True`" in md_monthly
+    assert "### 5.1. Sinh Trắc Học & Giấc Ngủ Toàn Tháng (MoM)" in md_monthly
+    assert "### 5.2. Vận Động Đa Môn Toàn Tháng (MoM)" in md_monthly
+
+
+def test_recovery_status_red_flag_and_strained() -> None:
+    """Verify RED_FLAG and STRAINED recovery status classifications."""
+    analyzer = BiometricAnalyzer()
+    as_of = date(2026, 11, 29)
+
+    red_records = _make_huawei_wellness_series(
+        as_of,
+        days=35,
+        baseline_rhr=43.0,
+        recent_rhr=49.5,
+        ctl=12.0,
+        atl=40.0,
+    )
+    snap_red = analyzer.build_weekly_snapshot(red_records, [], as_of_date=as_of)
+    assert snap_red.recovery_status == RecoveryStatus.RED_FLAG
+
+    strained_records = _make_huawei_wellness_series(
+        as_of,
+        days=35,
+        recent_sleep_min=380.0,
+    )
+    snap_strained = analyzer.build_weekly_snapshot(strained_records, [], as_of_date=as_of)
+    assert snap_strained.recovery_status == RecoveryStatus.STRAINED
+
+
+def test_recovery_status_insufficient_data() -> None:
+    """Fewer than 3 days in 7-day window returns INSUFFICIENT_DATA."""
+    analyzer = BiometricAnalyzer()
+    as_of = date(2026, 11, 29)
+    records = [
+        Wellness(date=as_of, rhr_bpm=44.0),
+        Wellness(date=as_of - timedelta(days=1), rhr_bpm=43.0),
+    ]
+    snapshot = analyzer.build_weekly_snapshot(records, [], as_of_date=as_of)
+    assert snapshot.recovery_status == RecoveryStatus.INSUFFICIENT_DATA
+
+
+def test_sqlite_activities_all_upsert_idempotency_and_drive_overwrite(tmp_path: Path) -> None:
+    """Ensure repeated SQLite upserts on wellness, activities_all, and swim_sessions are idempotent."""
+    db_file = tmp_path / "test_biometric.db"
+    storage = BiometricStorage(db_file)
+
+    d1 = date(2026, 11, 28)
+    storage.upsert_wellness(
+        [Wellness(date=d1, rhr_bpm=45.0, sleep_score=78.0, sleep_quality=3, ctl=12.0, atl=20.0)]
+    )
+    storage.upsert_wellness(
+        [Wellness(date=d1, rhr_bpm=43.0, sleep_score=84.0, sleep_quality=2, ctl=12.9, atl=22.8)]
+    )
+    stored_w = storage.get_wellness_range(d1, d1)
+    assert len(stored_w) == 1
+    assert stored_w[0].rhr_bpm == pytest.approx(43.0)
+
+    # Multi-sport activities_all idempotency
+    act_v1 = ActivityRecord(
+        activity_id="act_hiit_99",
+        start_date_local=datetime(2026, 11, 28, 9, 0),
+        activity_date=d1,
+        type="HighIntensityIntervalTraining",
+        name="Morning HIIT",
+        moving_time_sec=1100.0,
+        calories=95.0,
+        avg_hr=120.0,
+        max_hr=145.0,
+        icu_training_load=10.0,
+    )
+    act_v2 = act_v1.model_copy(update={"calories": 110.0, "icu_training_load": 12.0})
+    storage.upsert_activities([act_v1])
+    storage.upsert_activities([act_v2])
+    stored_acts = storage.get_activities_range(d1, d1)
+    assert len(stored_acts) == 1
+    assert stored_acts[0].calories == pytest.approx(110.0)
+    assert stored_acts[0].icu_training_load == pytest.approx(12.0)
+
+    sess = CleanedSwimSession(
+        activity_id="swim_001",
+        name="Idempotent Breaststroke Swim",
+        start_time=datetime(2026, 11, 28, 17, 30),
+        session_date=d1,
+        pool_length_m=25.0,
+        primary_stroke="breaststroke",
+        raw_distance_m=50.0,
+        raw_moving_time_sec=60.0,
+        raw_laps_count=2,
+        valid_laps_count=2,
+        phantom_laps_count=0,
+        true_distance_m=50.0,
+        true_moving_time_sec=60.0,
+        true_pace_per_100m_sec=120.0,
+        true_pace_per_100m_str="02:00",
+        true_strokes_per_25m=6.0,
+        true_swolf=36.0,
+        laps=[
+            RawSwimLap(lap_index=1, distance_m=25.0, duration_sec=30.0, strokes=6, stroke_type="breaststroke"),
+            RawSwimLap(lap_index=2, distance_m=25.0, duration_sec=30.0, strokes=6, stroke_type="breaststroke"),
+        ],
+    )
+    storage.upsert_swim_sessions([sess])
+    storage.upsert_swim_sessions([sess])
+    stored_s = storage.get_swim_sessions_range(d1, d1)
+    assert len(stored_s) == 1
+
+    analyzer = BiometricAnalyzer()
+    snapshot = analyzer.build_weekly_snapshot(
+        _make_huawei_wellness_series(d1, days=35),
+        stored_s,
+        as_of_date=d1,
+        activities=stored_acts,
+    )
+    export_dir = tmp_path / "exports"
+    md_path, json_path = export_snapshot_locally(
+        snapshot, export_dir, "report.md", "snapshot.json"
+    )
+    assert md_path.is_file()
+    assert json_path.is_file()
+
+    mock_drive = MagicMock()
+    files_resource = mock_drive.files.return_value
+    files_resource.list.return_value.execute.side_effect = [
+        {"files": [{"id": "existing_md_id", "name": "report.md"}]},
+        {"files": []},
+    ]
+    files_resource.update.return_value.execute.return_value = {
+        "id": "existing_md_id",
+        "name": "report.md",
+    }
+    files_resource.create.return_value.execute.return_value = {
+        "id": "new_json_id",
+        "name": "snapshot.json",
+    }
+
+    settings = Settings(
+        gdrive_folder_id="folder_abc",
+        gdrive_report_md_filename="report.md",
+        gdrive_report_json_filename="snapshot.json",
+    )
+    exporter = GoogleDriveExporter(settings, drive_service=mock_drive)
+    result = exporter.publish_snapshot_files(md_path, json_path)
+
+    assert result == {
+        "markdown_file_id": "existing_md_id",
+        "json_file_id": "new_json_id",
+    }
+    assert files_resource.update.call_count == 1
+    assert files_resource.create.call_count == 1

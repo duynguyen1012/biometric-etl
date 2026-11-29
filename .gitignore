@@ -1,0 +1,20 @@
+# Virtual environment & Python bytecode
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Secrets & local environment
+.env
+.env.*
+!.env.example
+service_account.json
+*service_account*.json
+secrets/
+
+# Local runtime SQLite DB & generated exports
+*.db
+*.db-shm
+*.db-wal
+data/

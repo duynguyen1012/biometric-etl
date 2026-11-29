@@ -1,0 +1,95 @@
+services:
+  etl:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: biometric-etl-worker
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      SQLITE_DB_PATH: /app/data/biometric_history.db
+      LOCAL_EXPORT_DIR: /app/data/exports
+    volumes:
+      - biometric_data:/app/data
+    command: ["python", "-m", "src.main", "--days", "70", "--dry-run"]
+    profiles:
+      - batch
+
+  dashboard:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: biometric-dashboard
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      SQLITE_DB_PATH: /app/data/biometric_history.db
+      LOCAL_EXPORT_DIR: /app/data/exports
+      DASHBOARD_HOST: 0.0.0.0
+      DASHBOARD_PORT: "8000"
+    ports:
+      - "8000:8000"
+    volumes:
+      - biometric_data:/app/data
+    command: ["uvicorn", "src.dashboard:app", "--host", "0.0.0.0", "--port", "8000"]
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=5)",
+        ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+
+  mcp-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: biometric-mcp-server
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      SQLITE_DB_PATH: /app/data/biometric_history.db
+      LOCAL_EXPORT_DIR: /app/data/exports
+      MCP_HOST: 0.0.0.0
+      MCP_PORT: "8080"
+    ports:
+      - "8080:8080"
+    volumes:
+      - biometric_data:/app/data
+    command:
+      [
+        "python",
+        "-m",
+        "src.mcp_server",
+        "--transport",
+        "streamable-http",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "8080",
+      ]
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=5)",
+        ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+
+volumes:
+  biometric_data:

@@ -1,0 +1,377 @@
+"""Unit & integration tests for FastMCP Server (4 tools + Bearer Auth) and FastAPI Dashboard."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from datetime import date, datetime
+from pathlib import Path
+from unittest.mock import patch
+
+from fastmcp import Client
+from fastapi.testclient import TestClient
+import pytest
+
+from src.config import Settings
+from src.dashboard import (
+    DashboardPayload,
+    create_dashboard_app,
+    export_static_demo_dashboard,
+)
+from src.intervals_client import SwimActivityPayload
+from src.main import generate_mock_dataset, run_pipeline
+from src.mcp_server import create_mcp_http_app, create_mcp_server
+from src.models import ActivityRecord, WeeklySnapshot, Wellness
+from src.storage import BiometricStorage
+from src.swim_debugger import SwimDebugger
+
+
+def _seed_mock_sqlite(tmp_path: Path, db_filename: str = "mock_test.db") -> Path:
+    db_path = tmp_path / db_filename
+    storage = BiometricStorage(db_path)
+    debugger = SwimDebugger()
+    wellness, activities, swims = generate_mock_dataset(
+        as_of_date=date(2026, 11, 29),
+        days=70,
+        debugger=debugger,
+    )
+    storage.upsert_wellness(wellness)
+    storage.upsert_activities(activities)
+    storage.upsert_swim_sessions(swims)
+    return db_path
+
+
+def _unwrap_mcp_result(call_result: object) -> object:
+    """Extract structured dict/list data returned by FastMCP Client.call_tool."""
+    if hasattr(call_result, "data") and call_result.data is not None:  # type: ignore[attr-defined]
+        return call_result.data  # type: ignore[attr-defined]
+    if hasattr(call_result, "structured_content") and call_result.structured_content is not None:  # type: ignore[attr-defined]
+        sc = call_result.structured_content  # type: ignore[attr-defined]
+        if isinstance(sc, dict) and "result" in sc:
+            return sc["result"]
+        return sc
+    content = getattr(call_result, "content", None)
+    if content and len(content) > 0 and hasattr(content[0], "text"):
+        return json.loads(content[0].text)
+    return call_result
+
+
+def test_mcp_server_four_tools_on_mock_data(tmp_path: Path) -> None:
+    """Verify all 4 MCP tools return valid, structured domain data over FastMCP Client."""
+    db_path = _seed_mock_sqlite(tmp_path, "mock_biometric.db")
+    settings = Settings(
+        sqlite_db_path=db_path,
+        biometric_mock_mode=True,
+        intervals_athlete_id="",
+        intervals_api_key="",  # type: ignore[arg-type]
+    )
+    mcp_server = create_mcp_server(settings)
+
+    async def _exercise_tools() -> None:
+        async with Client(mcp_server) as client:
+            tools = await client.list_tools()
+            tool_names = {t.name for t in tools}
+            assert {
+                "get_recovery_and_wellness_summary",
+                "get_multisport_breakdown",
+                "get_cleaned_swim_audit",
+                "trigger_data_sync",
+            }.issubset(tool_names)
+
+            # Tool 1: Recovery & Wellness summary (with monthly MoM included)
+            r1 = _unwrap_mcp_result(
+                await client.call_tool(
+                    "get_recovery_and_wellness_summary",
+                    {"days": 7, "include_monthly": True},
+                )
+            )
+            assert isinstance(r1, dict)
+            assert r1["as_of_date"] == "2026-11-29"
+            assert r1["recovery_status"] in {
+                "OPTIMAL",
+                "NORMAL",
+                "STRAINED",
+                "RED_FLAG",
+            }
+            assert 0 <= r1["readiness_score"] <= 100
+            assert "monthly_comparison" in r1
+            assert "rhr_bpm" in r1["biometric_wow_and_30d"]
+
+            # Tool 2: Multi-sport breakdown
+            r2 = _unwrap_mcp_result(
+                await client.call_tool("get_multisport_breakdown", {"days": 7})
+            )
+            assert isinstance(r2, dict)
+            assert r2["window_days"] == 7
+            assert r2["summary"]["sessions_curr"] > 0
+            sport_groups = {g["sport_group"] for g in r2["summary"]["by_sport"]}
+            assert "Bơi lội (Swim)" in sport_groups
+            assert "Gym / Kháng lực (Workout)" in sport_groups
+
+            # Tool 3: Cleaned swim audit
+            r3 = _unwrap_mcp_result(
+                await client.call_tool("get_cleaned_swim_audit", {"limit": 5})
+            )
+            assert isinstance(r3, list)
+            assert 1 <= len(r3) <= 5
+            first_swim = r3[0]
+            assert "raw_distance_m" in first_swim
+            assert "true_distance_m" in first_swim
+            assert "true_pace" in first_swim
+            assert "true_swolf" in first_swim
+            assert "merged_split_pairs_count" in first_swim
+
+            # Tool 4: trigger_data_sync blocks safely in mock mode
+            r4 = _unwrap_mcp_result(
+                await client.call_tool("trigger_data_sync", {"days": 14})
+            )
+            assert isinstance(r4, dict)
+            assert r4["status"] == "blocked"
+            assert r4["reason"] == "mock_mode_active"
+
+    asyncio.run(_exercise_tools())
+
+
+def test_mcp_trigger_sync_blocks_when_credentials_missing(tmp_path: Path) -> None:
+    """Verify trigger_data_sync blocks cleanly when not in mock mode but API keys are absent."""
+    db_path = _seed_mock_sqlite(tmp_path, "prod_like.db")
+    settings = Settings(
+        sqlite_db_path=db_path,
+        biometric_mock_mode=False,
+        intervals_athlete_id="",
+        intervals_api_key="",  # type: ignore[arg-type]
+    )
+    mcp_server = create_mcp_server(settings)
+
+    async def _call_sync() -> dict:
+        async with Client(mcp_server) as client:
+            res = _unwrap_mcp_result(
+                await client.call_tool("trigger_data_sync", {"days": 7})
+            )
+            assert isinstance(res, dict)
+            return res
+
+    result = asyncio.run(_call_sync())
+    assert result["status"] == "blocked"
+    assert result["reason"] == "missing_api_credentials"
+
+
+def test_mcp_http_bearer_auth_middleware(tmp_path: Path) -> None:
+    """Verify HTTP MCP server enforces MCP_AUTH_TOKEN while keeping /health public."""
+    db_path = _seed_mock_sqlite(tmp_path)
+    settings = Settings(
+        sqlite_db_path=db_path,
+        mcp_auth_token="portfolio-secret-token",  # type: ignore[arg-type]
+    )
+    http_app = create_mcp_http_app(settings=settings, transport="streamable-http")
+
+    with TestClient(http_app) as client:
+        # /health is unauthenticated for container probes
+        health = client.get("/health")
+        assert health.status_code == 200
+        assert health.json()["auth_enabled"] is True
+
+        # Protected MCP path rejects missing or wrong Bearer token
+        unauth = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "ping"})
+        assert unauth.status_code == 401
+
+        wrong = client.post(
+            "/mcp",
+            headers={"Authorization": "Bearer wrong-token"},
+            json={"jsonrpc": "2.0", "id": 1, "method": "ping"},
+        )
+        assert wrong.status_code == 401
+
+
+def test_fastapi_dashboard_endpoints_and_static_demo_export(tmp_path: Path) -> None:
+    """Verify FastAPI /api/health, /api/dashboard schema, UI HTML, and static GitHub Pages export."""
+    db_path = _seed_mock_sqlite(tmp_path)
+    settings = Settings(sqlite_db_path=db_path, biometric_mock_mode=True)
+    app = create_dashboard_app(settings)
+
+    with TestClient(app) as client:
+        h_resp = client.get("/api/health")
+        assert h_resp.status_code == 200
+        assert h_resp.json()["status"] == "ok"
+
+        d_resp = client.get("/api/dashboard")
+        assert d_resp.status_code == 200
+        validated = DashboardPayload.model_validate(d_resp.json())
+        assert validated.is_demo is True
+        assert len(validated.wellness_30d_series) == 30
+        assert len(validated.banister_60d_series) == 60
+        assert len(validated.swim_audit_series) > 0
+        assert validated.snapshot.multisport_wow.sessions_curr > 0
+
+        ui_resp = client.get("/")
+        assert ui_resp.status_code == 200
+        assert "text/html" in ui_resp.headers["content-type"]
+        assert "Swim Denoising Engine" in ui_resp.text
+        assert "Weekly (WoW)" in ui_resp.text
+        assert "Monthly (MoM)" in ui_resp.text
+
+    # Verify standalone static HTML export contains zero real personal identifiers
+    demo_html_path = tmp_path / "docs" / "index.html"
+    export_static_demo_dashboard(
+        demo_html_path,
+        days=70,
+        as_of_date=date(2026, 11, 29),
+    )
+    assert demo_html_path.is_file()
+    html_text = demo_html_path.read_text(encoding="utf-8")
+    assert '"is_demo":true' in html_text
+    assert "demo_swim_" in html_text
+    assert "Interactive Demo" in html_text
+    assert "your_intervals_api_key_here" not in html_text
+
+
+def test_mcp_resources_and_prompts_three_pillars(tmp_path: Path) -> None:
+    """Verify FastMCP exposes Resources (Markdown + JSON) and Prompts alongside Tools."""
+    db_path = _seed_mock_sqlite(tmp_path, "mock_pillars.db")
+    settings = Settings(sqlite_db_path=db_path, biometric_mock_mode=True)
+    mcp_server = create_mcp_server(settings)
+
+    async def _exercise_resources_and_prompts() -> None:
+        async with Client(mcp_server) as client:
+            resources = await client.list_resources()
+            uris = {str(r.uri) for r in resources}
+            assert "biometric://reports/latest-markdown" in uris
+            assert "biometric://reports/latest-json" in uris
+
+            md_contents = await client.read_resource("biometric://reports/latest-markdown")
+            assert len(md_contents) >= 1
+            md_text = getattr(md_contents[0], "text", "")
+            assert "BÁO CÁO" in md_text or "Readiness" in md_text or "2026-11-29" in md_text
+
+            json_contents = await client.read_resource("biometric://reports/latest-json")
+            assert len(json_contents) >= 1
+            parsed_snap = WeeklySnapshot.model_validate_json(getattr(json_contents[0], "text", "{}"))
+            assert parsed_snap.as_of_date == date(2026, 11, 29)
+
+            prompts = await client.list_prompts()
+            prompt_names = {p.name for p in prompts}
+            assert {"weekly_coaching_briefing", "swim_technique_audit"}.issubset(prompt_names)
+
+            p1 = await client.get_prompt(
+                "weekly_coaching_briefing",
+                {"focus_goal": "vo2max_development"},
+            )
+            p1_text = str(p1.messages[0].content)
+            assert "vo2max_development" in p1_text
+            assert "2026-11-29" in p1_text
+
+            p2 = await client.get_prompt(
+                "swim_technique_audit",
+                {"target_pace_per_100m": "01:55"},
+            )
+            p2_text = str(p2.messages[0].content)
+            assert "01:55" in p2_text
+            assert "SWOLF" in p2_text
+
+    asyncio.run(_exercise_resources_and_prompts())
+
+
+def test_incremental_fit_download_and_force_refresh(tmp_path: Path) -> None:
+    """Verify cached swim sessions skip redundant .FIT downloads unless --force-refresh-swim is set."""
+    db_path = tmp_path / "incremental_test.db"
+    export_dir = tmp_path / "exports"
+    settings = Settings(
+        intervals_athlete_id="i000000",
+        intervals_api_key="dummy_secret_key",  # type: ignore[arg-type]
+        sqlite_db_path=db_path,
+        local_export_dir=export_dir,
+    )
+
+    fetch_payload_calls: list[str] = []
+
+    class FakeIntervalsClient:
+        def __init__(self, _cfg: Settings) -> None:
+            pass
+
+        def __enter__(self) -> "FakeIntervalsClient":
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            pass
+
+        def fetch_wellness(self, oldest: date, newest: date) -> list[Wellness]:
+            return [
+                Wellness(date=date(2026, 11, 27), rhr_bpm=52.0, sleep_total_min=450.0, ctl=22.0, atl=25.0),
+                Wellness(date=date(2026, 11, 28), rhr_bpm=51.0, sleep_total_min=460.0, ctl=23.0, atl=26.0),
+                Wellness(date=date(2026, 11, 29), rhr_bpm=51.0, sleep_total_min=455.0, ctl=24.0, atl=26.0),
+            ]
+
+        def fetch_all_activities(
+            self, oldest: date, newest: date
+        ) -> tuple[list[ActivityRecord], list[dict[str, object]]]:
+            acts = [
+                ActivityRecord(
+                    activity_id="swim_inc_1",
+                    start_date_local=datetime(2026, 11, 28, 17, 30),
+                    activity_date=date(2026, 11, 28),
+                    type="Swim",
+                    name="Pool Swim 1",
+                    moving_time_sec=120.0,
+                    distance_m=75.0,  # Raw watch distance (includes 1 phantom lap)
+                    calories=80.0,
+                    icu_training_load=8.0,
+                )
+            ]
+            raw_swims = [{"id": "swim_inc_1", "name": "Pool Swim 1"}]
+            return acts, raw_swims
+
+        def fetch_swim_payload(self, act: dict[str, object]) -> SwimActivityPayload:
+            act_id = str(act["id"])
+            fetch_payload_calls.append(act_id)
+            return SwimActivityPayload(
+                activity_id=act_id,
+                name="Pool Swim 1",
+                start_time=datetime(2026, 11, 28, 17, 30),
+                pool_length_m=25.0,
+                raw_distance_m=75.0,
+                raw_moving_time_sec=66.0,
+                fallback_intervals=[
+                    {"distance": 25.0, "moving_time": 30.0, "total_strokes": 6, "type": "WORK"},
+                    {"distance": 25.0, "moving_time": 6.0, "total_strokes": 1, "type": "WORK"},  # Phantom!
+                    {"distance": 25.0, "moving_time": 30.0, "total_strokes": 6, "type": "WORK"},
+                ],
+                data_source="api_fallback",
+            )
+
+    with patch("src.main.IntervalsClient", FakeIntervalsClient):
+        # Run 1: Cold cache -> downloads swim_inc_1 once, cleans 75m -> 50m
+        run_pipeline(settings, days=7, dry_run=True, as_of_date=date(2026, 11, 29))
+        assert fetch_payload_calls == ["swim_inc_1"]
+
+        # Run 2: Warm SQLite cache -> 0 new .FIT downloads, and `activities_all` keeps cleaned 50m!
+        run_pipeline(settings, days=7, dry_run=True, as_of_date=date(2026, 11, 29))
+        assert fetch_payload_calls == ["swim_inc_1"]
+
+        storage = BiometricStorage(db_path)
+        stored_acts = storage.get_activities_range(date(2026, 11, 28), date(2026, 11, 28))
+        assert stored_acts[0].distance_m == pytest.approx(50.0)
+
+        # Run 3: Explicit --force-refresh-swim -> re-downloads swim_inc_1
+        run_pipeline(
+            settings,
+            days=7,
+            dry_run=True,
+            force_refresh_swim=True,
+            as_of_date=date(2026, 11, 29),
+        )
+        assert fetch_payload_calls == ["swim_inc_1", "swim_inc_1"]
+
+
+def test_sqlite_wal_safe_checkpoint_truncates_journal(tmp_path: Path) -> None:
+    """Verify checkpoint_wal() flushes WAL into the single .db file and truncates .db-wal."""
+    db_path = _seed_mock_sqlite(tmp_path, "wal_checkpoint.db")
+    storage = BiometricStorage(db_path)
+    busy, _log_frames, _ckpt_frames = storage.checkpoint_wal()
+    assert busy == 0
+
+    wal_file = Path(f"{db_path}-wal")
+    if wal_file.exists():
+        assert wal_file.stat().st_size == 0
+
+    reopened = BiometricStorage(db_path)
+    assert len(reopened.get_latest_swim_sessions(limit=5)) == 5
