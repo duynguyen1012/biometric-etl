@@ -15,7 +15,7 @@ if __package__ in (None, ""):
 from dotenv import load_dotenv
 
 from src.biometric_analyzer import BiometricAnalyzer, current_date_vn
-from src.config import Settings, get_settings
+from src.config import DEFAULT_ENV_FILE, Settings, get_settings
 from src.drive_exporter import GoogleDriveExporter, export_snapshot_locally
 from src.intervals_client import IntervalsClient
 from src.models import (
@@ -37,6 +37,7 @@ def configure_logging(level_name: str) -> None:
         level=level,
         format="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
+        stream=sys.stderr,
     )
 
 
@@ -534,7 +535,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> int:
-    load_dotenv()
+    load_dotenv(DEFAULT_ENV_FILE)
     args = parse_args(argv)
     if args.days < 1:
         raise SystemExit("--days phải >= 1")

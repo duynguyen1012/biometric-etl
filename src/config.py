@@ -6,12 +6,15 @@ from pathlib import Path
 from pydantic import AliasChoices, Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_ENV_FILE = PROJECT_ROOT / ".env"
+
 
 class Settings(BaseSettings):
-    """Application settings loaded and validated from environment / .env file."""
+    """Application settings loaded and validated from environment / project .env file."""
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=str(DEFAULT_ENV_FILE),
         env_file_encoding="utf-8",
         extra="ignore",
         case_sensitive=False,
@@ -123,10 +126,18 @@ class Settings(BaseSettings):
             raise ValueError(
                 "SWIM_MIN_LAP_DURATION_SEC must be strictly less than SWIM_MAX_LAP_DURATION_SEC"
             )
-        if self.gdrive_service_account_file is not None and str(
-            self.gdrive_service_account_file
-        ).strip() in ("", "."):
-            self.gdrive_service_account_file = None
+        if not self.sqlite_db_path.is_absolute():
+            self.sqlite_db_path = PROJECT_ROOT / self.sqlite_db_path
+        if not self.local_export_dir.is_absolute():
+            self.local_export_dir = PROJECT_ROOT / self.local_export_dir
+        if self.gdrive_service_account_file is not None:
+            raw_sa = str(self.gdrive_service_account_file).strip()
+            if raw_sa in ("", "."):
+                self.gdrive_service_account_file = None
+            elif not self.gdrive_service_account_file.is_absolute():
+                self.gdrive_service_account_file = (
+                    PROJECT_ROOT / self.gdrive_service_account_file
+                )
         self.intervals_base_url = self.intervals_base_url.rstrip("/")
         return self
 

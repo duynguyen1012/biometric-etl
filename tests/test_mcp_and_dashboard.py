@@ -429,3 +429,68 @@ def test_sqlite_wal_safe_checkpoint_truncates_journal(tmp_path: Path) -> None:
     reopened = BiometricStorage(db_path)
     assert len(reopened.get_recent_activities(limit=5)) == 5
     assert len(reopened.get_latest_swim_sessions(limit=5)) == 3
+
+
+def test_mcp_stdio_subprocess_jsonrpc_from_external_cwd(tmp_path: Path) -> None:
+    """Spawn `src/mcp_server.py --transport stdio` from an external CWD and verify pure JSON-RPC."""
+    import os
+    import subprocess
+    import sys
+    from src.config import PROJECT_ROOT
+
+    db_path = _seed_mock_sqlite(tmp_path, "stdio_ext.db")
+    external_cwd = tmp_path / "unrelated_workspace"
+    external_cwd.mkdir(parents=True, exist_ok=True)
+
+    env = os.environ.copy()
+    env["SQLITE_DB_PATH"] = str(db_path)
+    env["BIOMETRIC_MOCK_MODE"] = "true"
+    env["PYTHONPATH"] = str(PROJECT_ROOT)
+
+    requests_ndjson = (
+        json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {},
+                    "clientInfo": {"name": "agy-stdio-test", "version": "1.0.0"},
+                },
+            }
+        )
+        + "\n"
+        + json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        + "\n"
+        + json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+        + "\n"
+    )
+
+    proc = subprocess.run(
+        [sys.executable, "-m", "src.mcp_server", "--transport", "stdio"],
+        input=requests_ndjson,
+        capture_output=True,
+        text=True,
+        cwd=str(external_cwd),
+        env=env,
+        timeout=20,
+        check=True,
+    )
+
+    stdout_lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+    assert len(stdout_lines) >= 2
+    # Every single stdout line MUST be valid JSON (zero stray banners or print statements)
+    parsed_frames = [json.loads(ln) for ln in stdout_lines]
+    by_id = {frame.get("id"): frame for frame in parsed_frames if "id" in frame}
+
+    assert 1 in by_id and "result" in by_id[1]
+    assert 2 in by_id and "result" in by_id[2]
+    returned_tools = {t["name"] for t in by_id[2]["result"]["tools"]}
+    assert {
+        "get_recovery_and_wellness_summary",
+        "get_multisport_breakdown",
+        "get_recent_activities",
+        "get_cleaned_swim_audit",
+        "trigger_data_sync",
+    }.issubset(returned_tools)

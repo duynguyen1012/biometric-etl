@@ -23,7 +23,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 import uvicorn
 
 from src.biometric_analyzer import BiometricAnalyzer, current_date_vn
-from src.config import Settings, get_settings
+from src.config import DEFAULT_ENV_FILE, Settings, get_settings
 from src.drive_exporter import render_markdown_report
 from src.main import run_pipeline
 from src.models import WeeklySnapshot
@@ -492,12 +492,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> int:
-    load_dotenv()
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    load_dotenv(DEFAULT_ENV_FILE)
     args = parse_args(argv)
     settings = get_settings()
     logging.basicConfig(
         level=getattr(logging, settings.log_level.upper(), logging.INFO),
         format="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
+        stream=sys.stderr,
+        force=True,
     )
 
     if args.transport == "stdio":
