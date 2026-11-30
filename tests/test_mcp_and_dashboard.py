@@ -447,39 +447,56 @@ def test_mcp_stdio_subprocess_jsonrpc_from_external_cwd(tmp_path: Path) -> None:
     env["BIOMETRIC_MOCK_MODE"] = "true"
     env["PYTHONPATH"] = str(PROJECT_ROOT)
 
-    requests_ndjson = (
-        json.dumps(
-            {
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "initialize",
-                "params": {
-                    "protocolVersion": "2024-11-05",
-                    "capabilities": {},
-                    "clientInfo": {"name": "agy-stdio-test", "version": "1.0.0"},
-                },
-            }
-        )
-        + "\n"
-        + json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"})
-        + "\n"
-        + json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
-        + "\n"
+    init_req = json.dumps(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "clientInfo": {"name": "agy-stdio-test", "version": "1.0.0"},
+            },
+        }
     )
+    initialized_notif = json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"})
+    list_tools_req = json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
 
-    proc = subprocess.run(
+    proc = subprocess.Popen(
         [sys.executable, "-m", "src.mcp_server", "--transport", "stdio"],
-        input=requests_ndjson,
-        capture_output=True,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
+        encoding="utf-8",
         cwd=str(external_cwd),
         env=env,
-        timeout=20,
-        check=True,
     )
+    assert proc.stdin is not None and proc.stdout is not None
+    stdout_lines: list[str] = []
+    try:
+        # Step 1: Send initialize and await response frame #1 before sending follow-up requests
+        proc.stdin.write(init_req + "\n")
+        proc.stdin.flush()
+        first_line = proc.stdout.readline().strip()
+        assert first_line, f"Empty stdout on initialize; stderr={proc.stderr.read() if proc.stderr else ''}"
+        stdout_lines.append(first_line)
 
-    stdout_lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
-    assert len(stdout_lines) >= 2
+        # Step 2: Send notifications/initialized + tools/list and await response frame #2 before EOF
+        proc.stdin.write(initialized_notif + "\n" + list_tools_req + "\n")
+        proc.stdin.flush()
+        second_line = proc.stdout.readline().strip()
+        assert second_line, f"Empty stdout on tools/list; stderr={proc.stderr.read() if proc.stderr else ''}"
+        stdout_lines.append(second_line)
+
+        proc.stdin.close()
+        proc.wait(timeout=15)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+
+    assert len(stdout_lines) == 2
     # Every single stdout line MUST be valid JSON (zero stray banners or print statements)
     parsed_frames = [json.loads(ln) for ln in stdout_lines]
     by_id = {frame.get("id"): frame for frame in parsed_frames if "id" in frame}
