@@ -494,3 +494,69 @@ def test_mcp_stdio_subprocess_jsonrpc_from_external_cwd(tmp_path: Path) -> None:
         "get_cleaned_swim_audit",
         "trigger_data_sync",
     }.issubset(returned_tools)
+
+
+def test_mcp_freshness_metadata_and_sync_fault_isolation(tmp_path: Path) -> None:
+    """Verify staleness fields and structured error isolation when live sync encounters network errors."""
+    from src.intervals_client import IntervalsAPIError
+
+    db_path = _seed_mock_sqlite(tmp_path, "live_like.db")
+    settings = Settings(
+        sqlite_db_path=db_path,
+        biometric_mock_mode=False,
+        intervals_athlete_id="i777888",
+        intervals_api_key="valid_non_placeholder_key",  # type: ignore[arg-type]
+    )
+    mcp_server = create_mcp_server(settings)
+
+    async def _exercise_error_and_freshness() -> None:
+        async with Client(mcp_server) as client:
+            summary = _unwrap_mcp_result(
+                await client.call_tool("get_recovery_and_wellness_summary", {"days": 7})
+            )
+            assert isinstance(summary, dict)
+            assert "current_date_vn" in summary
+            assert "data_staleness_days" in summary
+            assert "sync_recommended" in summary
+
+            with patch(
+                "src.mcp_server.run_pipeline",
+                side_effect=IntervalsAPIError("HTTP 503 calling /athlete/i777888/wellness"),
+            ):
+                err_res = _unwrap_mcp_result(
+                    await client.call_tool("trigger_data_sync", {"days": 7})
+                )
+                assert isinstance(err_res, dict)
+                assert err_res["status"] == "error"
+                assert err_res["reason"] == "IntervalsAPIError"
+                assert "i777888" not in err_res["message"]
+                assert "<athlete>" in err_res["message"]
+
+    asyncio.run(_exercise_error_and_freshness())
+
+
+def test_dashboard_html_xss_and_filter_attribute_safety(tmp_path: Path) -> None:
+    """Verify Dashboard UI template escapes HTML entities and uses safe `data-filter` chip attributes."""
+    db_path = _seed_mock_sqlite(tmp_path, "xss_check.db")
+    storage = BiometricStorage(db_path)
+    storage.upsert_activities(
+        [
+            ActivityRecord(
+                activity_id="xss_act_1",
+                start_date_local=datetime(2026, 11, 29, 19, 0),
+                activity_date=date(2026, 11, 29),
+                type="Run",
+                name='Tempo <5:00/km> & "Fast"',
+                moving_time_sec=1800.0,
+                distance_m=5500.0,
+                icu_training_load=38.0,
+            )
+        ]
+    )
+    app = create_dashboard_app(Settings(sqlite_db_path=db_path, biometric_mock_mode=True))
+    with TestClient(app) as client:
+        ui = client.get("/").text
+        assert "function escapeHtml(" in ui
+        assert 'data-filter="${escapeHtml(lbl)}"' in ui
+        assert "onclick=\"setSportFilter(${JSON.stringify" not in ui
+        assert 'id="fetch-error-banner"' in ui

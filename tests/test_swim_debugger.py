@@ -404,3 +404,121 @@ def test_intervals_client_huawei_wellness_and_json_fallback() -> None:
         assert cleaned.data_source == "api_fallback"
         assert cleaned.valid_laps_count == 2
         assert cleaned.true_distance_m == 50.0
+
+
+def test_intervals_client_edge_cases_timezone_glitches_and_bad_archives() -> None:
+    """Verify mixed UTC/local timestamps, sensor spike sanitization, corrupt .gz/.zip fallback, and ID redaction."""
+    import io
+    import zipfile
+    from src.intervals_client import IntervalsAPIError, decompress_fit_payload
+
+    # 1. Corrupted GZIP & empty ZIP buffers return b"" without raising exceptions
+    assert decompress_fit_payload(b"\x1f\x8b\x08corrupted_gzip_stream") == b""
+    empty_zip_buf = io.BytesIO()
+    with zipfile.ZipFile(empty_zip_buf, mode="w"):
+        pass
+    assert decompress_fit_payload(empty_zip_buf.getvalue()) == b""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("/wellness"):
+            return httpx.Response(
+                200,
+                json=[
+                    {"id": "malformed-date", "restingHR": 50},
+                    {
+                        "id": "2026-11-29",
+                        "restingHR": 14,       # Sensor glitch (< 25 bpm) -> sanitized to None
+                        "hrv": 420,            # Sensor glitch (> 300 ms) -> sanitized to None
+                        "sleepSecs": 95000,    # Glitch (> 24h) -> sanitized to None
+                        "steps": 8400,         # Valid -> preserved!
+                        "ctl": 19.5,
+                        "atl": 22.0,
+                    },
+                ],
+            )
+        if path.endswith("/activities"):
+            return httpx.Response(
+                200,
+                json=[
+                    # Naive local timestamp
+                    {
+                        "id": "act_local",
+                        "type": "Badminton",
+                        "name": "Local Time Match",
+                        "start_date_local": "2026-11-29T18:00:00",
+                        "moving_time": 2400,
+                        "icu_training_load": 35,
+                    },
+                    # UTC Z timestamp fallback -> converted to naive Asia/Ho_Chi_Minh (12:30Z = 19:30+07)
+                    {
+                        "id": "act_utc",
+                        "type": "Run",
+                        "name": "UTC Fallback Run",
+                        "start_date": "2026-11-29T12:30:00Z",
+                        "moving_time": 1800,
+                        "distance": 5000,
+                        "icu_training_load": 28,
+                    },
+                    # Empty shell placeholder -> skipped cleanly
+                    {
+                        "id": "act_empty_shell",
+                        "type": "Workout",
+                        "start_date_local": "2026-11-29T08:00:00",
+                        "moving_time": 0,
+                        "distance": 0,
+                    },
+                ],
+            )
+        if path.endswith("/file"):
+            return httpx.Response(200, content=b"\x1f\x8b\x08broken_gzip")
+        if path.endswith("/fit-file"):
+            return httpx.Response(200, content=empty_zip_buf.getvalue())
+        if path == "/api/v1/activity/swim_corrupt":
+            return httpx.Response(
+                200,
+                json={"icu_intervals": [{"distance": 25.0, "moving_time": 30.0, "total_strokes": 6, "type": "WORK"}]},
+            )
+        if path.endswith("/forbidden"):
+            return httpx.Response(403, text="Forbidden")
+        return httpx.Response(404)
+
+    settings = Settings(
+        intervals_athlete_id="i987654",
+        intervals_api_key="secret_key",  # type: ignore[arg-type]
+        intervals_max_retries=1,
+    )
+    mock_http = httpx.Client(
+        base_url="https://intervals.icu/api/v1",
+        transport=httpx.MockTransport(handler),
+    )
+
+    with IntervalsClient(settings, http_client=mock_http, sleep_fn=lambda _: None) as client:
+        wellness = client.fetch_wellness(
+            oldest=datetime(2026, 11, 28).date(),
+            newest=datetime(2026, 11, 29).date(),
+        )
+        assert len(wellness) == 1
+        assert wellness[0].rhr_bpm is None
+        assert wellness[0].hrv_ms is None
+        assert wellness[0].sleep_total_min is None
+        assert wellness[0].steps == 8400
+
+        acts, _ = client.fetch_all_activities(
+            oldest=datetime(2026, 11, 28).date(),
+            newest=datetime(2026, 11, 29).date(),
+        )
+        assert [a.activity_id for a in acts] == ["act_local", "act_utc"]
+        assert acts[1].start_date_local.tzinfo is None
+        assert acts[1].start_date_local.hour == 19
+
+        swim_payload = client.fetch_swim_payload(
+            {"id": "swim_corrupt", "name": "Corrupt FIT Swim", "start_date": "2026-11-29T10:00:00Z"}
+        )
+        assert swim_payload.data_source == "api_fallback"
+        assert len(swim_payload.fallback_intervals) == 1
+
+        with pytest.raises(IntervalsAPIError) as exc_info:
+            client._request_with_retry("GET", "/athlete/i987654/forbidden")
+        assert "i987654" not in str(exc_info.value)
+        assert "<athlete>" in str(exc_info.value)

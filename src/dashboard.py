@@ -19,6 +19,7 @@ import uvicorn
 
 from src.biometric_analyzer import BiometricAnalyzer, current_date_vn
 from src.config import Settings, get_settings
+from src.drive_exporter import atomic_write_text
 from src.models import ActivityRecord, RecoveryStatus, WeeklySnapshot
 from src.storage import BiometricStorage
 from src.swim_debugger import SwimDebugger
@@ -156,7 +157,13 @@ def build_dashboard_payload(
     is_demo: bool = False,
 ) -> DashboardPayload:
     """Assemble full multi-sport dashboard payload from SQLite history."""
-    anchor = as_of_date or storage.get_latest_recorded_date() or current_date_vn()
+    today_vn = current_date_vn()
+    anchor = (
+        as_of_date
+        or storage.get_latest_recorded_date(max_date=today_vn)
+        or storage.get_latest_recorded_date()
+        or today_vn
+    )
     start_60d = anchor - timedelta(days=69)
     start_30d = anchor - timedelta(days=29)
 
@@ -303,7 +310,8 @@ DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
   </header>
 
   <main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
-    <!-- Empty-State Guidance Banner -->
+    <!-- Empty-State & Error Guidance Banners -->
+    <div id="fetch-error-banner" class="hidden rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800"></div>
     <div id="empty-banner" class="hidden rounded-xl border border-sky-200 bg-sky-50 px-4 py-3 text-xs text-sky-900">
       <strong>Local SQLite database is currently empty.</strong> Run
       <code class="px-1.5 py-0.5 rounded bg-white border border-sky-200 font-mono">python -m src.main --mock --dry-run --days 70</code>
@@ -553,6 +561,26 @@ DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     };
 
     const SPORT_PALETTE = ['#0284c7', '#6366f1', '#10b981', '#f59e0b', '#ec4899', '#14b8a6', '#8b5cf6', '#64748b'];
+
+    function escapeHtml(val) {
+      return String(val ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function showFetchError(msg) {
+      const el = document.getElementById('fetch-error-banner');
+      if (!msg) {
+        el.classList.add('hidden');
+        el.textContent = '';
+        return;
+      }
+      el.textContent = msg;
+      el.classList.remove('hidden');
+    }
 
     function formatSportNameEn(rawLabel) {
       if (!rawLabel) return 'Other';
@@ -813,7 +841,7 @@ DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
       const corr = snap.recovery_correlation;
       document.getElementById('corr-banner').innerHTML =
-        `<span class="font-semibold text-slate-800">Physiology & Recovery Lag:</span> ${hz?.polarization_note_en || ''} ${corr?.insight_en ? '• ' + corr.insight_en : ''}`;
+        `<span class="font-semibold text-slate-800">Physiology &amp; Recovery Lag:</span> ${escapeHtml(hz?.polarization_note_en || '')} ${corr?.insight_en ? '• ' + escapeHtml(corr.insight_en) : ''}`;
 
       // 3. Wellness 30d Trend Chart
       destroyChart('wellness');
@@ -915,7 +943,7 @@ DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
           : '—';
         return `
         <tr>
-          <td class="py-2 pr-3 font-medium text-slate-800">${formatSportNameEn(r.sport_group)}</td>
+          <td class="py-2 pr-3 font-medium text-slate-800">${escapeHtml(formatSportNameEn(r.sport_group))}</td>
           <td class="py-2 px-2 text-center text-slate-600">${r.sessions_curr} <span class="text-slate-400">/ ${r.sessions_prev}</span></td>
           <td class="py-2 px-2 text-right font-medium">${fmtHoursMins(r.duration_min_curr)}</td>
           <td class="py-2 px-2 text-right text-slate-600">${(r.load_share_pct ?? 0).toFixed(1)}%</td>
@@ -937,7 +965,7 @@ DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
         const cls = active
           ? 'px-2 py-0.5 rounded-md text-[11px] font-semibold bg-sky-600 text-white shadow-sm'
           : 'px-2 py-0.5 rounded-md text-[11px] font-medium bg-slate-100 text-slate-600 hover:bg-slate-200';
-        return `<button onclick="setSportFilter(${JSON.stringify(lbl)})" class="${cls}">${shortLbl}</button>`;
+        return `<button type="button" data-filter="${escapeHtml(lbl)}" onclick="setSportFilter(this.dataset.filter)" class="${cls}">${escapeHtml(shortLbl)}</button>`;
       }).join('');
 
       const filteredWorkouts = (selectedSportFilter === 'ALL'
@@ -950,13 +978,13 @@ DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
         hlBody.innerHTML = `<tr><td colspan="5" class="py-4 text-center text-slate-400">No workouts recorded for this filter.</td></tr>`;
       } else {
         hlBody.innerHTML = filteredWorkouts.map(a => {
-          const dtShort = String(a.start_date_local || a.activity_date).slice(5, 16).replace('T', ' ');
+          const dtShort = escapeHtml(String(a.start_date_local || a.activity_date).slice(5, 16).replace('T', ' '));
           const durStr = fmtHoursMins((a.moving_time_sec || 0) / 60);
           const hrStr = a.avg_hr ? `${Math.round(a.avg_hr)}${a.max_hr ? '/' + Math.round(a.max_hr) : ''}` : '—';
           return `
           <tr>
             <td class="py-2 pr-2 text-slate-500 whitespace-nowrap">${dtShort}</td>
-            <td class="py-2 px-2"><div class="font-medium text-slate-800">${a.name}</div><div class="text-[11px] text-slate-400">${formatSportNameEn(a.type)}</div></td>
+            <td class="py-2 px-2"><div class="font-medium text-slate-800">${escapeHtml(a.name)}</div><div class="text-[11px] text-slate-400">${escapeHtml(formatSportNameEn(a.type))}</div></td>
             <td class="py-2 px-2 text-right font-medium">${durStr}</td>
             <td class="py-2 px-2 text-right text-slate-600">${hrStr}</td>
             <td class="py-2 pl-2 text-right font-semibold text-sky-700">${a.icu_training_load ? Math.round(a.icu_training_load) : '—'}</td>
@@ -1028,10 +1056,10 @@ DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
         const swimBody = document.getElementById('swim-table-body');
         swimBody.innerHTML = [...sPts].reverse().slice(0, 6).map(s => `
           <tr>
-            <td class="py-2 pr-2 font-medium text-slate-700">${s.date_label}</td>
+            <td class="py-2 pr-2 font-medium text-slate-700">${escapeHtml(s.date_label)}</td>
             <td class="py-2 px-2 text-right"><span class="text-slate-400 line-through mr-1">${Math.round(s.raw_distance_m)}</span><span class="font-semibold text-slate-900">${Math.round(s.true_distance_m)}m</span></td>
             <td class="py-2 px-2 text-center">${s.phantom_laps > 0 ? `<span class="px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 font-medium">-${s.phantom_laps}${s.merged_pairs > 0 ? ` (${s.merged_pairs} merged)` : ''}</span>` : '<span class="text-emerald-600">0</span>'}</td>
-            <td class="py-2 px-2 text-right font-semibold text-slate-800">${s.true_pace_str}</td>
+            <td class="py-2 px-2 text-right font-semibold text-slate-800">${escapeHtml(s.true_pace_str)}</td>
             <td class="py-2 pl-2 text-right font-semibold text-indigo-600">${s.true_swolf ?? '—'}</td>
           </tr>
         `).join('');
@@ -1049,8 +1077,14 @@ DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
       btn.disabled = true;
       try {
         const resp = await fetch('/api/dashboard?ts=' + Date.now());
+        if (!resp.ok) {
+          throw new Error(`HTTP ${resp.status} ${resp.statusText}`);
+        }
         dashboardData = await resp.json();
+        showFetchError('');
         renderAll(dashboardData);
+      } catch (err) {
+        showFetchError(`Unable to refresh telemetry from /api/dashboard (${err?.message || err}). Showing last cached view.`);
       } finally {
         btn.textContent = '↻ Refresh';
         btn.disabled = false;
@@ -1064,9 +1098,17 @@ DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
         return;
       }
       document.getElementById('btn-refresh').classList.remove('hidden');
-      const resp = await fetch('/api/dashboard');
-      dashboardData = await resp.json();
-      renderAll(dashboardData);
+      try {
+        const resp = await fetch('/api/dashboard');
+        if (!resp.ok) {
+          throw new Error(`HTTP ${resp.status} ${resp.statusText}`);
+        }
+        dashboardData = await resp.json();
+        showFetchError('');
+        renderAll(dashboardData);
+      } catch (err) {
+        showFetchError(`Failed to load telemetry from /api/dashboard (${err?.message || err}). Check that the FastAPI server and SQLite database are accessible.`);
+      }
     }
 
     boot();
@@ -1081,7 +1123,12 @@ def render_dashboard_html(embedded_payload: DashboardPayload | None = None) -> s
     if embedded_payload is None:
         embedded_json = "null"
     else:
-        embedded_json = embedded_payload.model_dump_json().replace("</", "<\\/")
+        embedded_json = (
+            embedded_payload.model_dump_json()
+            .replace("</", "<\\/")
+            .replace("\u2028", "\\u2028")
+            .replace("\u2029", "\\u2029")
+        )
     return DASHBOARD_HTML_TEMPLATE.replace("__EMBEDDED_JSON_PLACEHOLDER__", embedded_json)
 
 
@@ -1122,7 +1169,7 @@ def export_static_demo_dashboard(
         )
         html = render_dashboard_html(embedded_payload=payload)
 
-    target_out.write_text(html, encoding="utf-8")
+    atomic_write_text(target_out, html, encoding="utf-8")
     logger.info(
         "Exported standalone anonymized demo dashboard (%d bytes) to %s",
         len(html),

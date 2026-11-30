@@ -550,3 +550,105 @@ def test_hr_zones_foster_monotony_recovery_lag_and_auto_migration(tmp_path: Path
     assert snap.training_load.weekly_monotony is not None
     assert snap.training_load.weekly_strain is not None
     assert snap.recovery_correlation.hard_day_rhr_delta_bpm == pytest.approx(4.0, abs=0.1)
+
+
+def test_sqlite_corruption_self_healing_and_swim_metadata_sync(tmp_path: Path) -> None:
+    """Verify corrupted SQLite files are quarantined & rebuilt, and cached swims receive updated load metadata."""
+    corrupt_db = tmp_path / "corrupt_cache.db"
+    corrupt_db.write_bytes(b"CORRUPTED_NON_SQLITE_BINARY_GARBAGE_HEADER_12345")
+
+    storage = BiometricStorage(corrupt_db)
+    assert storage.verify_or_recover_db() is True
+    backups = list(tmp_path.glob("corrupt_cache.db.corrupt.*.bak"))
+    assert len(backups) == 1
+
+    d1 = date(2026, 11, 28)
+    sess = CleanedSwimSession(
+        activity_id="swim_meta_1",
+        name="Old Swim Name",
+        start_time=datetime(2026, 11, 28, 17, 30),
+        session_date=d1,
+        pool_length_m=25.0,
+        primary_stroke="breaststroke",
+        raw_distance_m=500.0,
+        raw_moving_time_sec=600.0,
+        raw_laps_count=20,
+        valid_laps_count=20,
+        phantom_laps_count=0,
+        true_distance_m=500.0,
+        true_moving_time_sec=600.0,
+        true_pace_per_100m_sec=120.0,
+        true_pace_per_100m_str="02:00",
+        avg_hr_bpm=125.0,
+        max_hr_bpm=140.0,
+        training_load=10.0,
+    )
+    storage.upsert_swim_sessions([sess])
+
+    recalibrated_act = ActivityRecord(
+        activity_id="swim_meta_1",
+        start_date_local=datetime(2026, 11, 28, 17, 30),
+        activity_date=d1,
+        type="Swim",
+        name="Recalibrated Evening Swim",
+        moving_time_sec=600.0,
+        distance_m=500.0,
+        avg_hr=126.0,
+        max_hr=142.0,
+        icu_training_load=19.0,
+    )
+    updated_cnt = storage.sync_cached_swim_metadata([recalibrated_act])
+    assert updated_cnt == 1
+
+    reloaded = storage.get_latest_swim_sessions(limit=1)[0]
+    assert reloaded.name == "Recalibrated Evening Swim"
+    assert reloaded.training_load == pytest.approx(19.0)
+    assert reloaded.true_distance_m == pytest.approx(500.0)
+
+
+def test_drive_exporter_transient_retry_and_markdown_pipe_escaping(tmp_path: Path) -> None:
+    """Verify Google Drive transient 503/Timeout retry and Markdown table pipe sanitization."""
+    import httplib2
+    from googleapiclient.errors import HttpError
+
+    analyzer = BiometricAnalyzer()
+    as_of = date(2026, 11, 29)
+    wellness = _make_huawei_wellness_series(as_of, days=35)
+    tricky_act = ActivityRecord(
+        activity_id="pipe_act_1",
+        start_date_local=datetime(2026, 11, 29, 18, 0),
+        activity_date=as_of,
+        type="Workout",
+        name="Push | Pull | Legs\nHypertrophy",
+        moving_time_sec=3000.0,
+        calories=260.0,
+        icu_training_load=25.0,
+    )
+    snap = analyzer.build_weekly_snapshot(wellness, [], as_of_date=as_of, activities=[tricky_act])
+    md_path, json_path = export_snapshot_locally(snap, tmp_path / "exports", "r.md", "s.json")
+    md_text = md_path.read_text(encoding="utf-8")
+    assert r"Push \| Pull \| Legs Hypertrophy" in md_text
+
+    err_503 = HttpError(httplib2.Response({"status": "503"}), b"Backend Error")
+    mock_drive = MagicMock()
+    files_res = mock_drive.files.return_value
+    files_res.list.return_value.execute.side_effect = [
+        err_503,
+        {"files": [{"id": "md_file_1", "name": "r.md"}]},
+        TimeoutError("socket timed out"),
+        {"files": [{"id": "json_file_1", "name": "s.json"}]},
+    ]
+    files_res.update.return_value.execute.side_effect = [
+        {"id": "md_file_1", "name": "r.md"},
+        {"id": "json_file_1", "name": "s.json"},
+    ]
+
+    settings = Settings(
+        gdrive_folder_id="folder_retry_test",
+        gdrive_report_md_filename="r.md",
+        gdrive_report_json_filename="s.json",
+        intervals_max_retries=2,
+    )
+    exporter = GoogleDriveExporter(settings, drive_service=mock_drive, sleep_fn=lambda _: None)
+    uploaded = exporter.publish_snapshot_files(md_path, json_path)
+    assert uploaded == {"markdown_file_id": "md_file_1", "json_file_id": "json_file_1"}

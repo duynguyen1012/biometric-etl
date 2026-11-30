@@ -69,16 +69,23 @@ jobs:
           SQLITE_DB_PATH: data/biometric_history.db
           LOCAL_EXPORT_DIR: data/exports
           LOG_LEVEL: INFO
+          INPUT_DAYS: ${{ inputs.days }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_INCLUDE_MONTHLY: ${{ inputs.include_monthly }}
         run: |
-          DAYS_ARG="${{ inputs.days || '70' }}"
-          EXTRA_FLAGS=""
-          if [ "${{ inputs.dry_run }}" = "true" ]; then
-            EXTRA_FLAGS="$EXTRA_FLAGS --dry-run"
+          DAYS_ARG="${INPUT_DAYS:-70}"
+          if ! [[ "$DAYS_ARG" =~ ^[0-9]+$ ]] || [ "$DAYS_ARG" -lt 1 ]; then
+            echo "::error::Invalid days input: '$DAYS_ARG' (expected integer >= 1)"
+            exit 1
           fi
-          if [ "${{ inputs.include_monthly }}" = "true" ]; then
-            EXTRA_FLAGS="$EXTRA_FLAGS --include-monthly"
+          ARGS=(--days "$DAYS_ARG")
+          if [ "$INPUT_DRY_RUN" = "true" ]; then
+            ARGS+=(--dry-run)
           fi
-          python -m src.main --days "$DAYS_ARG" $EXTRA_FLAGS
+          if [ "$INPUT_INCLUDE_MONTHLY" = "true" ]; then
+            ARGS+=(--include-monthly)
+          fi
+          python -m src.main "${ARGS[@]}"
 
       - name: Upload Weekly Snapshot Artifacts
         if: always()

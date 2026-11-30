@@ -8,18 +8,22 @@ import logging
 import random
 import time
 import zipfile
+import zlib
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Any
 
 import httpx
 
+from src.biometric_analyzer import get_vn_timezone
 from src.config import Settings
 from src.models import ActivityRecord, Wellness
 
 logger = logging.getLogger(__name__)
 
 RETRYABLE_STATUS_CODES = frozenset({408, 429, 500, 502, 503, 504})
+MAX_FIT_DECOMPRESSED_BYTES = 50 * 1024 * 1024  # 50 MB safety ceiling against archive bombs
+MAX_RETRY_AFTER_SEC = 30.0
 
 
 class IntervalsAPIError(RuntimeError):
@@ -45,17 +49,56 @@ class SwimActivityPayload:
 
 
 def decompress_fit_payload(raw_bytes: bytes) -> bytes:
-    """Transparently decompress GZIP or ZIP archives wrapping a .fit binary."""
+    """Transparently decompress GZIP or ZIP archives wrapping a .fit binary with corruption & size guards."""
     if not raw_bytes:
         return b""
-    if raw_bytes[:2] == b"\x1f\x8b":
-        return gzip.decompress(raw_bytes)
-    if raw_bytes[:4] == b"PK\x03\x04":
-        with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
-            fit_names = [n for n in zf.namelist() if n.lower().endswith(".fit")]
-            target = fit_names[0] if fit_names else zf.namelist()[0]
-            return zf.read(target)
+    try:
+        if raw_bytes[:2] == b"\x1f\x8b":
+            with gzip.GzipFile(fileobj=io.BytesIO(raw_bytes)) as gz:
+                data = gz.read(MAX_FIT_DECOMPRESSED_BYTES + 1)
+                if len(data) > MAX_FIT_DECOMPRESSED_BYTES:
+                    logger.warning("GZIP .FIT payload exceeded %d bytes ceiling; rejecting.", MAX_FIT_DECOMPRESSED_BYTES)
+                    return b""
+                return data
+        if raw_bytes[:4] in (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08"):
+            with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
+                names = zf.namelist()
+                if not names:
+                    return b""
+                fit_names = [n for n in names if n.lower().endswith(".fit")]
+                target = fit_names[0] if fit_names else names[0]
+                info = zf.getinfo(target)
+                if info.file_size > MAX_FIT_DECOMPRESSED_BYTES:
+                    logger.warning("ZIP .FIT member '%s' exceeded %d bytes ceiling; rejecting.", target, MAX_FIT_DECOMPRESSED_BYTES)
+                    return b""
+                return zf.read(target)
+    except (gzip.BadGzipFile, zipfile.BadZipFile, zlib.error, EOFError, KeyError, IndexError, OSError) as exc:
+        logger.warning("Corrupted compressed .FIT payload (%s); returning empty buffer for fallback.", exc)
+        return b""
     return raw_bytes
+
+
+def parse_local_vn_datetime(raw_value: Any) -> datetime:
+    """Parse ISO datetime into naive local time (Asia/Ho_Chi_Minh) so sorting & evening-hour checks never mix tzinfo."""
+    vn_tz = get_vn_timezone()
+    if isinstance(raw_value, datetime):
+        dt = raw_value
+    else:
+        raw_str = str(raw_value or "").strip()
+        if not raw_str:
+            return datetime.now(vn_tz).replace(tzinfo=None)
+        try:
+            dt = datetime.fromisoformat(raw_str.replace("Z", "+00:00"))
+        except ValueError:
+            try:
+                d_only = date.fromisoformat(raw_str[:10])
+                return datetime(d_only.year, d_only.month, d_only.day)
+            except ValueError:
+                return datetime.now(vn_tz).replace(tzinfo=None)
+
+    if dt.tzinfo is not None:
+        return dt.astimezone(vn_tz).replace(tzinfo=None)
+    return dt
 
 
 def is_valid_fit_header(data: bytes) -> bool:
@@ -125,15 +168,11 @@ class IntervalsClient:
                 if response.status_code in RETRYABLE_STATUS_CODES:
                     if attempt < self.max_retries:
                         retry_after = response.headers.get("Retry-After")
-                        delay = (
-                            float(retry_after)
-                            if retry_after and retry_after.isdigit()
-                            else (1.0 * (2**attempt)) + random.uniform(0.05, 0.35)
-                        )
+                        delay = self._compute_retry_delay(retry_after, attempt)
                         logger.warning(
                             "Intervals API returned %d on %s (attempt %d/%d). Retrying in %.2fs...",
                             response.status_code,
-                            url,
+                            self._redact_url(url),
                             attempt + 1,
                             self.max_retries + 1,
                             delay,
@@ -143,7 +182,7 @@ class IntervalsClient:
                 if response.status_code >= 400:
                     snippet = response.text[:300] if response.text else ""
                     raise IntervalsAPIError(
-                        f"Intervals.icu HTTP {response.status_code} for {url}: {snippet}"
+                        f"Intervals.icu HTTP {response.status_code} for {self._redact_url(url)}: {snippet}"
                     )
                 return response
             except (
@@ -153,11 +192,11 @@ class IntervalsClient:
             ) as exc:
                 last_exc = exc
                 if attempt < self.max_retries:
-                    delay = (1.0 * (2**attempt)) + random.uniform(0.05, 0.35)
+                    delay = self._compute_retry_delay(None, attempt)
                     logger.warning(
                         "Transient network error '%s' on %s (attempt %d/%d). Retrying in %.2fs...",
                         exc,
-                        url,
+                        self._redact_url(url),
                         attempt + 1,
                         self.max_retries + 1,
                         delay,
@@ -165,10 +204,27 @@ class IntervalsClient:
                     self._sleep(delay)
                     continue
                 raise IntervalsAPIError(
-                    f"Exhausted {self.max_retries + 1} attempts calling {url}: {exc}"
+                    f"Exhausted {self.max_retries + 1} attempts calling {self._redact_url(url)}: {exc}"
                 ) from exc
 
-        raise IntervalsAPIError(f"Request failed for {url}: {last_exc}")
+        raise IntervalsAPIError(f"Request failed for {self._redact_url(url)}: {last_exc}")
+
+    def _redact_url(self, url: str) -> str:
+        """Redact personal athlete ID from logged or raised endpoint paths."""
+        if self.athlete_id and self.athlete_id in url:
+            return url.replace(self.athlete_id, "<athlete>")
+        return url
+
+    @staticmethod
+    def _compute_retry_delay(retry_after: str | None, attempt: int) -> float:
+        if retry_after:
+            try:
+                parsed = float(retry_after.strip())
+                if parsed >= 0:
+                    return min(parsed, MAX_RETRY_AFTER_SEC)
+            except ValueError:
+                pass
+        return (1.0 * (2**attempt)) + random.uniform(0.05, 0.35)
 
     @staticmethod
     def _positive_float(value: Any) -> float | None:
@@ -221,6 +277,30 @@ class IntervalsClient:
                 return round(val, 1)
         return None
 
+    @classmethod
+    def _bounded_float(
+        cls,
+        value: Any,
+        *,
+        low: float,
+        high: float,
+        field_name: str = "",
+    ) -> float | None:
+        num = cls._positive_float(value)
+        if num is None:
+            return None
+        if low <= num <= high:
+            return num
+        if field_name:
+            logger.warning(
+                "Discarding out-of-range wearable reading %s=%.2f (expected %.1f..%.1f).",
+                field_name,
+                num,
+                low,
+                high,
+            )
+        return None
+
     def fetch_wellness(self, oldest: date, newest: date) -> list[Wellness]:
         """Fetch daily Wellness & Training Load metrics from Intervals.icu."""
         url = f"/athlete/{self.athlete_id}/wellness"
@@ -235,44 +315,79 @@ class IntervalsClient:
 
         records: list[Wellness] = []
         for item in raw_items:
+            if not isinstance(item, dict):
+                continue
             raw_date = item.get("id") or item.get("date")
             if not raw_date:
                 continue
+            try:
+                parsed_date = date.fromisoformat(str(raw_date)[:10])
+            except ValueError:
+                logger.warning("Skipping wellness item with malformed date: %r", raw_date)
+                continue
 
-            rhr_bpm = self._positive_float(item.get("restingHR"))
-            sleep_score = self._positive_float(item.get("sleepScore"))
+            rhr_bpm = self._bounded_float(
+                item.get("restingHR"), low=25.0, high=220.0, field_name="restingHR"
+            )
+            sleep_score = self._bounded_float(
+                item.get("sleepScore"), low=0.1, high=100.0, field_name="sleepScore"
+            )
             raw_sq = self._positive_int(item.get("sleepQuality"))
             sleep_quality = raw_sq if raw_sq is not None and 1 <= raw_sq <= 4 else None
 
             steps = self._positive_int(item.get("steps"), allow_zero=False)
-            vo2max = self._positive_float(item.get("vo2max"))
-            weight_kg = self._positive_float(item.get("weight"))
+            vo2max = self._bounded_float(
+                item.get("vo2max"), low=10.0, high=100.0, field_name="vo2max"
+            )
+            weight_kg = self._bounded_float(
+                item.get("weight"), low=20.0, high=250.0, field_name="weight"
+            )
             ctl = self._nullable_float(item.get("ctl"), non_negative=True)
             atl = self._nullable_float(item.get("atl"), non_negative=True)
             ramp_rate = self._nullable_float(item.get("rampRate"), non_negative=False)
 
-            hrv_ms = self._positive_float(item.get("hrv") or item.get("hrvRMSSD"))
-            spo2_pct = self._positive_float(item.get("spO2") or item.get("spo2"))
+            hrv_ms = self._bounded_float(
+                item.get("hrv") or item.get("hrvRMSSD"),
+                low=0.1,
+                high=300.0,
+                field_name="hrv",
+            )
+            spo2_pct = self._bounded_float(
+                item.get("spO2") or item.get("spo2"),
+                low=50.0,
+                high=100.0,
+                field_name="spo2",
+            )
 
-            sleep_total_min = self._extract_minutes(
+            raw_sleep_tot = self._extract_minutes(
                 item,
                 sec_keys=("sleepSecs", "sleep_secs"),
                 min_keys=("sleepMins", "sleep_total_min"),
             )
-            sleep_n3_min = self._extract_minutes(
+            sleep_total_min = (
+                raw_sleep_tot
+                if raw_sleep_tot is not None and 0.0 <= raw_sleep_tot <= 1440.0
+                else None
+            )
+            raw_n3 = self._extract_minutes(
                 item,
                 sec_keys=("deepSleepSecs", "n3SleepSecs", "deep_sleep_secs", "sleepDeepSecs"),
                 min_keys=("deepSleepMins", "n3SleepMins", "sleepDeepMins", "sleep_n3_min"),
             )
-            sleep_rem_min = self._extract_minutes(
+            sleep_n3_min = raw_n3 if raw_n3 is not None and 0.0 <= raw_n3 <= 1440.0 else None
+            raw_rem = self._extract_minutes(
                 item,
                 sec_keys=("remSleepSecs", "rem_sleep_secs", "sleepRemSecs"),
                 min_keys=("remSleepMins", "sleepRemMins", "sleep_rem_min"),
             )
-            sleep_light_min = self._extract_minutes(
+            sleep_rem_min = raw_rem if raw_rem is not None and 0.0 <= raw_rem <= 1440.0 else None
+            raw_light = self._extract_minutes(
                 item,
                 sec_keys=("lightSleepSecs", "light_sleep_secs", "sleepLightSecs"),
                 min_keys=("lightSleepMins", "sleepLightMins", "sleep_light_min"),
+            )
+            sleep_light_min = (
+                raw_light if raw_light is not None and 0.0 <= raw_light <= 1440.0 else None
             )
 
             if all(
@@ -292,14 +407,14 @@ class IntervalsClient:
 
             records.append(
                 Wellness(
-                    date=date.fromisoformat(str(raw_date)[:10]),
+                    date=parsed_date,
                     rhr_bpm=rhr_bpm,
                     sleep_total_min=sleep_total_min,
-                    sleep_score=sleep_score if sleep_score and sleep_score <= 100 else None,
+                    sleep_score=sleep_score,
                     sleep_quality=sleep_quality,
                     steps=steps,
-                    vo2max=vo2max if vo2max and 10 <= vo2max <= 100 else None,
-                    weight_kg=weight_kg if weight_kg and 20 <= weight_kg <= 250 else None,
+                    vo2max=vo2max,
+                    weight_kg=weight_kg,
                     ctl=ctl,
                     atl=atl,
                     ramp_rate=ramp_rate,
@@ -307,7 +422,7 @@ class IntervalsClient:
                     sleep_n3_min=sleep_n3_min,
                     sleep_rem_min=sleep_rem_min,
                     sleep_light_min=sleep_light_min,
-                    spo2_pct=spo2_pct if spo2_pct and 50 <= spo2_pct <= 100 else None,
+                    spo2_pct=spo2_pct,
                 )
             )
 
@@ -352,20 +467,27 @@ class IntervalsClient:
         if not act_type:
             return None
 
-        start_raw = str(
-            act.get("start_date_local")
-            or act.get("start_date")
-            or datetime.now().isoformat()
+        start_dt = parse_local_vn_datetime(
+            act.get("start_date_local") or act.get("start_date")
         )
-        start_dt = datetime.fromisoformat(start_raw.replace("Z", "+00:00"))
-        moving_sec = float(act.get("moving_time") or act.get("elapsed_time") or 0.0)
+        moving_sec = self._nullable_float(
+            act.get("moving_time") or act.get("elapsed_time"), non_negative=True
+        ) or 0.0
         distance_m = self._positive_float(act.get("distance"))
         calories = self._positive_float(act.get("calories") or act.get("kcal"))
-        avg_hr = self._positive_float(act.get("average_heartrate"))
-        max_hr = self._positive_float(act.get("max_heartrate"))
+        avg_hr = self._bounded_float(
+            act.get("average_heartrate"), low=25.0, high=240.0, field_name="average_heartrate"
+        )
+        max_hr = self._bounded_float(
+            act.get("max_heartrate"), low=25.0, high=250.0, field_name="max_heartrate"
+        )
         load = self._nullable_float(act.get("icu_training_load"), non_negative=True)
         trimp = self._positive_float(act.get("trimp"))
         hr_zone_sec = self.normalize_hr_zone_times(act.get("icu_hr_zone_times"))
+
+        # Skip empty planned/deleted shell entries that carry zero duration, distance, calories, and load
+        if moving_sec <= 0 and distance_m is None and calories is None and (load is None or load <= 0):
+            return None
 
         return ActivityRecord(
             activity_id=str(raw_id),
@@ -428,12 +550,9 @@ class IntervalsClient:
         """Download original .fit file with 3-tier fallback (raw file -> fit-file -> JSON intervals)."""
         activity_id = str(activity["id"])
         name = str(activity.get("name") or "Pool Swim")
-        start_raw = str(
-            activity.get("start_date_local")
-            or activity.get("start_date")
-            or datetime.now().isoformat()
+        start_time = parse_local_vn_datetime(
+            activity.get("start_date_local") or activity.get("start_date")
         )
-        start_time = datetime.fromisoformat(start_raw.replace("Z", "+00:00"))
         pool_length_m = float(
             activity.get("pool_length") or self.settings.default_pool_length_m
         )

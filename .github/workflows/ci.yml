@@ -42,6 +42,7 @@ jobs:
           )
           gh_token_pattern = re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36,}\b")
           gcp_key_pattern = re.compile(r"\bAIza[0-9A-Za-z\-_]{35}\b")
+          local_user_path_pattern = re.compile(r"(?:[A-Za-z]:\\Users\\[A-Za-z0-9._-]+|/Users/[A-Za-z0-9._-]+/)")
 
           for rel in tracked_files:
               p = Path(rel)
@@ -60,6 +61,8 @@ jobs:
                       violations.append(f"{rel}:{lineno} -> Personal email address detected")
                   if gh_token_pattern.search(line) or gcp_key_pattern.search(line):
                       violations.append(f"{rel}:{lineno} -> Hardcoded cloud/VCS API token detected")
+                  if rel != ".github/workflows/ci.yml" and local_user_path_pattern.search(line):
+                      violations.append(f"{rel}:{lineno} -> Local workstation user path detected")
 
           if violations:
               print("Secret & PII Guard FAILED:")
@@ -107,4 +110,4 @@ jobs:
           python -m src.main --export-demo-dashboard /tmp/demo.html
           test -s /tmp/demo.html
           test -s docs/index.html
-          python -c "from pathlib import Path; h = Path('docs/index.html').read_text('utf-8'); assert '5-Zone Cardiovascular Polarization' in h and 'Holistic Biometric & Multi-Sport Analytics' in h"
+          python -c "from pathlib import Path; h = Path('docs/index.html').read_text('utf-8'); assert '5-Zone Cardiovascular Polarization' in h and 'data-filter=' in h"

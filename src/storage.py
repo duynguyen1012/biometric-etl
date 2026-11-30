@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import logging
+import shutil
 import sqlite3
+import threading
 from contextlib import contextmanager
 from datetime import date, datetime, UTC
 from pathlib import Path
@@ -14,6 +16,9 @@ from src.models import ActivityRecord, CleanedSwimSession, Wellness, classify_sp
 
 logger = logging.getLogger(__name__)
 
+_SCHEMA_LOCK = threading.Lock()
+_INITIALIZED_DBS: dict[Path, tuple[int, int]] = {}
+
 
 class BiometricStorage:
     """Idempotent SQLite repository for daily wellness, all sports activities, and cleaned swims."""
@@ -21,19 +26,87 @@ class BiometricStorage:
     def __init__(self, db_path: Path | str) -> None:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._init_schema()
+        self._ensure_schema_once()
+
+    @staticmethod
+    def _file_signature(path: Path) -> tuple[int, int] | None:
+        try:
+            st = path.stat()
+        except OSError:
+            return None
+        if st.st_size <= 0:
+            return None
+        return (st.st_ino, st.st_ctime_ns)
+
+    def _ensure_schema_once(self) -> None:
+        resolved = self.db_path.resolve()
+        sig = self._file_signature(resolved)
+        with _SCHEMA_LOCK:
+            if sig is not None and _INITIALIZED_DBS.get(resolved) == sig:
+                return
+            try:
+                self._init_schema()
+            except sqlite3.DatabaseError as exc:
+                logger.error(
+                    "Corrupted SQLite database detected at '%s' (%s); quarantining and re-initializing.",
+                    self.db_path,
+                    exc,
+                )
+                self._quarantine_corrupt_files()
+                self._init_schema()
+            new_sig = self._file_signature(resolved)
+            if new_sig is not None:
+                _INITIALIZED_DBS[resolved] = new_sig
+
+    def _quarantine_corrupt_files(self) -> Path | None:
+        """Move corrupted `.db` (and `-wal`/`-shm` sidecars) aside to `.corrupt.<ts>.bak`."""
+        ts = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+        backup_path: Path | None = None
+        if self.db_path.exists():
+            backup_path = self.db_path.with_name(f"{self.db_path.name}.corrupt.{ts}.bak")
+            shutil.move(str(self.db_path), str(backup_path))
+        for suffix in ("-wal", "-shm"):
+            sidecar = Path(f"{self.db_path}{suffix}")
+            if sidecar.exists():
+                sidecar.unlink(missing_ok=True)
+        _INITIALIZED_DBS.pop(self.db_path.resolve(), None)
+        return backup_path
+
+    def verify_or_recover_db(self) -> bool:
+        """Run `PRAGMA quick_check;`. Returns True if healthy, or quarantines & rebuilds if corrupt."""
+        try:
+            with self._connect(readonly=True) as conn:
+                rows = conn.execute("PRAGMA quick_check;").fetchall()
+                ok = bool(rows) and all(str(r[0]).lower() == "ok" for r in rows)
+                if ok:
+                    return True
+                logger.error("SQLite quick_check failed on '%s': %s", self.db_path, [r[0] for r in rows])
+        except sqlite3.DatabaseError as exc:
+            logger.error("SQLite integrity error on '%s': %s", self.db_path, exc)
+
+        with _SCHEMA_LOCK:
+            self._quarantine_corrupt_files()
+            self._init_schema()
+            sig = self._file_signature(self.db_path.resolve())
+            if sig is not None:
+                _INITIALIZED_DBS[self.db_path.resolve()] = sig
+        return False
 
     @contextmanager
-    def _connect(self) -> Iterator[sqlite3.Connection]:
+    def _connect(self, *, readonly: bool = False) -> Iterator[sqlite3.Connection]:
         conn = sqlite3.connect(str(self.db_path), timeout=15.0)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA foreign_keys = ON;")
-        conn.execute("PRAGMA journal_mode = WAL;")
-        conn.execute("PRAGMA synchronous = NORMAL;")
-        conn.execute("PRAGMA busy_timeout = 15000;")
         try:
-            with conn:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA busy_timeout = 15000;")
+            if not readonly:
+                conn.execute("PRAGMA foreign_keys = ON;")
+                conn.execute("PRAGMA journal_mode = WAL;")
+                conn.execute("PRAGMA synchronous = NORMAL;")
+            if readonly:
                 yield conn
+            else:
+                with conn:
+                    yield conn
         finally:
             conn.close()
 
@@ -420,7 +493,7 @@ class BiometricStorage:
 
     def get_wellness_range(self, start_date: date, end_date: date) -> list[Wellness]:
         """Fetch daily wellness records between start_date and end_date (inclusive)."""
-        with self._connect() as conn:
+        with self._connect(readonly=True) as conn:
             cursor = conn.execute(
                 """
                 SELECT date, rhr_bpm, sleep_total_min, sleep_score, sleep_quality,
@@ -453,7 +526,7 @@ class BiometricStorage:
         self, start_date: date, end_date: date
     ) -> list[ActivityRecord]:
         """Fetch all multi-sport activities between start_date and end_date (inclusive)."""
-        with self._connect() as conn:
+        with self._connect(readonly=True) as conn:
             cursor = conn.execute(
                 """
                 SELECT activity_id, start_date_local, activity_date, type, name,
@@ -488,7 +561,7 @@ class BiometricStorage:
             params.append(end_date.isoformat())
 
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-        with self._connect() as conn:
+        with self._connect(readonly=True) as conn:
             cursor = conn.execute(
                 f"""
                 SELECT activity_id, start_date_local, activity_date, type, name,
@@ -518,7 +591,7 @@ class BiometricStorage:
         self, start_date: date, end_date: date
     ) -> list[CleanedSwimSession]:
         """Fetch cleaned swim sessions between start_date and end_date (inclusive)."""
-        with self._connect() as conn:
+        with self._connect(readonly=True) as conn:
             cursor = conn.execute(
                 """
                 SELECT session_json
@@ -536,7 +609,7 @@ class BiometricStorage:
     def get_latest_swim_sessions(self, limit: int = 10) -> list[CleanedSwimSession]:
         """Fetch the N most recent cleaned swim sessions (newest first)."""
         safe_limit = max(1, min(int(limit), 200))
-        with self._connect() as conn:
+        with self._connect(readonly=True) as conn:
             cursor = conn.execute(
                 """
                 SELECT session_json
@@ -551,23 +624,25 @@ class BiometricStorage:
                 for row in cursor.fetchall()
             ]
 
-    def get_latest_recorded_date(self) -> date | None:
+    def get_latest_recorded_date(self, *, max_date: date | None = None) -> date | None:
         """Return the latest date present across wellness_daily, activities_all, or swim_sessions."""
-        with self._connect() as conn:
+        with self._connect(readonly=True) as conn:
             candidates: list[date] = []
-            for query in (
-                "SELECT MAX(date) AS max_d FROM wellness_daily;",
-                "SELECT MAX(activity_date) AS max_d FROM activities_all;",
-                "SELECT MAX(session_date) AS max_d FROM swim_sessions;",
-            ):
-                row = conn.execute(query).fetchone()
+            bound = max_date.isoformat() if max_date is not None else None
+            queries = (
+                ("SELECT MAX(date) AS max_d FROM wellness_daily WHERE (? IS NULL OR date <= ?);", (bound, bound)),
+                ("SELECT MAX(activity_date) AS max_d FROM activities_all WHERE (? IS NULL OR activity_date <= ?);", (bound, bound)),
+                ("SELECT MAX(session_date) AS max_d FROM swim_sessions WHERE (? IS NULL OR session_date <= ?);", (bound, bound)),
+            )
+            for sql, params in queries:
+                row = conn.execute(sql, params).fetchone()
                 if row and row["max_d"]:
                     candidates.append(date.fromisoformat(str(row["max_d"])[:10]))
             return max(candidates) if candidates else None
 
     def get_existing_swim_distances(self) -> dict[str, float]:
         """Return `{activity_id: true_distance_m}` for all swim sessions already stored in SQLite."""
-        with self._connect() as conn:
+        with self._connect(readonly=True) as conn:
             cursor = conn.execute(
                 "SELECT activity_id, true_distance_m FROM swim_sessions;"
             )
@@ -575,6 +650,79 @@ class BiometricStorage:
                 str(row["activity_id"]): float(row["true_distance_m"])
                 for row in cursor.fetchall()
             }
+
+    def sync_cached_swim_metadata(self, activities: list[ActivityRecord]) -> int:
+        """Propagate recalculated training_load, HR, or renamed titles onto cached `swim_sessions`."""
+        if not activities:
+            return 0
+        act_by_id = {a.activity_id: a for a in activities}
+        updated_count = 0
+        now_iso = datetime.now(UTC).isoformat()
+
+        with self._connect(readonly=True) as conn:
+            rows = conn.execute(
+                "SELECT activity_id, session_json FROM swim_sessions;"
+            ).fetchall()
+
+        updates: list[tuple[str, float | None, float | None, float | None, str, str, str]] = []
+        for row in rows:
+            act_id = str(row["activity_id"])
+            act = act_by_id.get(act_id)
+            if act is None:
+                continue
+            sess = CleanedSwimSession.model_validate(json.loads(row["session_json"]))
+            new_name = act.name or sess.name
+            new_avg_hr = act.avg_hr if act.avg_hr is not None else sess.avg_hr_bpm
+            new_max_hr = act.max_hr if act.max_hr is not None else sess.max_hr_bpm
+            new_load = (
+                act.icu_training_load
+                if act.icu_training_load is not None
+                else sess.training_load
+            )
+            if (
+                new_name != sess.name
+                or new_avg_hr != sess.avg_hr_bpm
+                or new_max_hr != sess.max_hr_bpm
+                or new_load != sess.training_load
+            ):
+                updated_sess = sess.model_copy(
+                    update={
+                        "name": new_name,
+                        "avg_hr_bpm": new_avg_hr,
+                        "max_hr_bpm": new_max_hr,
+                        "training_load": new_load,
+                    }
+                )
+                updates.append(
+                    (
+                        new_name,
+                        new_avg_hr,
+                        new_max_hr,
+                        new_load,
+                        updated_sess.model_dump_json(),
+                        now_iso,
+                        act_id,
+                    )
+                )
+
+        if updates:
+            with self._connect() as conn:
+                conn.executemany(
+                    """
+                    UPDATE swim_sessions
+                    SET name = ?,
+                        avg_hr_bpm = ?,
+                        max_hr_bpm = ?,
+                        training_load = ?,
+                        session_json = ?,
+                        updated_at = ?
+                    WHERE activity_id = ?;
+                    """,
+                    updates,
+                )
+            updated_count = len(updates)
+            logger.info("Synchronized updated metadata onto %d cached swim session(s).", updated_count)
+        return updated_count
 
     def checkpoint_wal(self) -> tuple[int, int, int]:
         """Flush and truncate SQLite WAL into the main `.db` file for single-file cache safety."""

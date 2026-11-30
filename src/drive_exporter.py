@@ -5,9 +5,15 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import os
+import random
+import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
+import google_auth_httplib2
+import httplib2
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
@@ -19,6 +25,36 @@ from src.models import ActivityRecord, MultiSportPeriodComparison, WeeklySnapsho
 logger = logging.getLogger(__name__)
 
 DRIVE_SCOPES = ["https://www.googleapis.com/auth/drive"]
+DRIVE_RETRYABLE_STATUS_CODES = frozenset({408, 429, 500, 502, 503, 504})
+
+
+def atomic_write_text(target_path: Path, content: str, encoding: str = "utf-8") -> None:
+    """Write text atomically via a same-directory temporary file and `os.replace`."""
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{target_path.name}.",
+        suffix=".tmp",
+        dir=str(target_path.parent),
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding=encoding, newline="\n") as fh:
+            fh.write(content)
+            fh.flush()
+        os.replace(str(tmp_path), str(target_path))
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _md_safe_cell(text: str | None) -> str:
+    """Sanitize user-editable strings (e.g., workout titles) so pipes or newlines never break Markdown tables."""
+    if not text:
+        return "—"
+    collapsed = " ".join(str(text).splitlines()).strip()
+    if not collapsed:
+        return "—"
+    return collapsed.replace("|", "\\|")
 
 
 def _fmt_num(val: float | int | None, decimals: int = 1, suffix: str = "") -> str:
@@ -130,7 +166,7 @@ def _render_highlighted_workouts(activities: list[ActivityRecord]) -> list[str]:
         hr_str = _fmt_hr_pair(act.avg_hr, act.max_hr)
         load_str = f"**{act.icu_training_load:.0f}**" if act.icu_training_load is not None else "—"
         lines.append(
-            f"| `{dt_str}` | {act.sport_group} | {act.name} | {dur_str} "
+            f"| `{dt_str}` | {_md_safe_cell(act.sport_group)} | {_md_safe_cell(act.name)} | {dur_str} "
             f"| {dist_str} | {cal_str} | {hr_str} | {load_str} |"
         )
     lines.append("")
@@ -337,7 +373,7 @@ def render_markdown_report(snapshot: WeeklySnapshot) -> str:
             dist_cell = f"{sess.raw_distance_m:.0f} → **{sess.true_distance_m:.0f}m**"
             phantom_cell = f"-{sess.phantom_laps_count}" if sess.phantom_laps else "0"
             lines.append(
-                f"| `{dt_str}` | {sess.name} | `{sess.primary_stroke}` | {dist_cell} "
+                f"| `{dt_str}` | {_md_safe_cell(sess.name)} | `{_md_safe_cell(sess.primary_stroke)}` | {dist_cell} "
                 f"| {phantom_cell} | **{sess.true_pace_per_100m_str}** "
                 f"| {_fmt_num(sess.true_swolf, 1)} | {_fmt_num(sess.avg_hr_bpm, 0)} |"
             )
@@ -504,7 +540,7 @@ def export_snapshot_locally(
     md_filename: str,
     json_filename: str,
 ) -> tuple[Path, Path]:
-    """Write clean Markdown and JSON snapshot files to local disk."""
+    """Write clean Markdown and JSON snapshot files atomically to local disk."""
     export_dir.mkdir(parents=True, exist_ok=True)
     md_path = export_dir / md_filename
     json_path = export_dir / json_filename
@@ -512,8 +548,8 @@ def export_snapshot_locally(
     md_content = render_markdown_report(snapshot)
     json_content = snapshot.model_dump_json(indent=2)
 
-    md_path.write_text(md_content, encoding="utf-8")
-    json_path.write_text(json_content, encoding="utf-8")
+    atomic_write_text(md_path, md_content, encoding="utf-8")
+    atomic_write_text(json_path, json_content, encoding="utf-8")
 
     logger.info("Saved local Markdown report to %s", md_path)
     logger.info("Saved local JSON snapshot to %s", json_path)
@@ -540,9 +576,16 @@ def _load_service_account_info(settings: Settings) -> dict[str, Any]:
 class GoogleDriveExporter:
     """Uploads and overwrites fixed report files in a target Google Drive folder."""
 
-    def __init__(self, settings: Settings, drive_service: Any | None = None) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        drive_service: Any | None = None,
+        sleep_fn: Any = time.sleep,
+    ) -> None:
         self.settings = settings
         self.folder_id = settings.gdrive_folder_id.strip()
+        self.max_retries = settings.intervals_max_retries
+        self._sleep = sleep_fn
         if drive_service is not None:
             self._service = drive_service
         else:
@@ -550,45 +593,81 @@ class GoogleDriveExporter:
             creds = service_account.Credentials.from_service_account_info(
                 sa_info, scopes=DRIVE_SCOPES
             )
-            self._service = build(
-                "drive", "v3", credentials=creds, cache_discovery=False
+            authed_http = google_auth_httplib2.AuthorizedHttp(
+                creds,
+                http=httplib2.Http(timeout=settings.intervals_timeout_sec),
             )
+            self._service = build(
+                "drive", "v3", http=authed_http, cache_discovery=False
+            )
+
+    def _execute_with_retry(self, request_obj: Any, operation_desc: str) -> dict[str, Any]:
+        """Execute a Google Drive API request with exponential backoff on 429/5xx & socket timeouts."""
+        for attempt in range(self.max_retries + 1):
+            try:
+                return dict(request_obj.execute())
+            except HttpError as exc:
+                status = getattr(exc.resp, "status", 0)
+                if status in DRIVE_RETRYABLE_STATUS_CODES and attempt < self.max_retries:
+                    delay = (1.0 * (2**attempt)) + random.uniform(0.05, 0.35)
+                    logger.warning(
+                        "Google Drive API HTTP %d on %s (attempt %d/%d). Retrying in %.2fs...",
+                        status,
+                        operation_desc,
+                        attempt + 1,
+                        self.max_retries + 1,
+                        delay,
+                    )
+                    self._sleep(delay)
+                    continue
+                raise
+            except (TimeoutError, OSError) as exc:
+                if attempt < self.max_retries:
+                    delay = (1.0 * (2**attempt)) + random.uniform(0.05, 0.35)
+                    logger.warning(
+                        "Transient network error '%s' on Google Drive %s (attempt %d/%d). Retrying in %.2fs...",
+                        exc,
+                        operation_desc,
+                        attempt + 1,
+                        self.max_retries + 1,
+                        delay,
+                    )
+                    self._sleep(delay)
+                    continue
+                raise RuntimeError(
+                    f"Google Drive network timeout/error during {operation_desc}: {exc}"
+                ) from exc
+        raise RuntimeError(f"Exhausted retries during Google Drive {operation_desc}")
 
     def upload_or_overwrite(
         self, local_path: Path, remote_filename: str, mime_type: str
     ) -> str:
         """Overwrite existing file by name in target Drive folder, or create if absent."""
-        escaped_name = remote_filename.replace("'", "\\'")
+        escaped_name = remote_filename.replace("\\", "\\\\").replace("'", "\\'")
         query = (
             f"'{self.folder_id}' in parents and "
             f"name = '{escaped_name}' and trashed = false"
         )
-        search_resp = (
-            self._service.files()
-            .list(
-                q=query,
-                spaces="drive",
-                fields="files(id, name)",
-                supportsAllDrives=True,
-                includeItemsFromAllDrives=True,
-            )
-            .execute()
+        search_req = self._service.files().list(
+            q=query,
+            spaces="drive",
+            fields="files(id, name)",
+            supportsAllDrives=True,
+            includeItemsFromAllDrives=True,
         )
+        search_resp = self._execute_with_retry(search_req, f"list('{remote_filename}')")
         existing_files = search_resp.get("files", [])
         media = MediaFileUpload(str(local_path), mimetype=mime_type, resumable=False)
 
         if existing_files:
             target_id = existing_files[0]["id"]
-            updated = (
-                self._service.files()
-                .update(
-                    fileId=target_id,
-                    media_body=media,
-                    supportsAllDrives=True,
-                    fields="id, name",
-                )
-                .execute()
+            update_req = self._service.files().update(
+                fileId=target_id,
+                media_body=media,
+                supportsAllDrives=True,
+                fields="id, name",
             )
+            updated = self._execute_with_retry(update_req, f"update('{remote_filename}')")
             logger.info(
                 "Overwrote existing Google Drive file '%s' (fileId=%s).",
                 remote_filename,
@@ -597,16 +676,13 @@ class GoogleDriveExporter:
             return str(updated["id"])
 
         try:
-            created = (
-                self._service.files()
-                .create(
-                    body={"name": remote_filename, "parents": [self.folder_id]},
-                    media_body=media,
-                    supportsAllDrives=True,
-                    fields="id, name",
-                )
-                .execute()
+            create_req = self._service.files().create(
+                body={"name": remote_filename, "parents": [self.folder_id]},
+                media_body=media,
+                supportsAllDrives=True,
+                fields="id, name",
             )
+            created = self._execute_with_retry(create_req, f"create('{remote_filename}')")
         except HttpError as exc:
             if exc.resp.status == 403 and "storageQuotaExceeded" in str(exc):
                 raise RuntimeError(

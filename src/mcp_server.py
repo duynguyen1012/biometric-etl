@@ -6,7 +6,8 @@ import argparse
 import hmac
 import logging
 import sys
-from datetime import timedelta
+import threading
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Literal
 
@@ -25,11 +26,13 @@ import uvicorn
 from src.biometric_analyzer import BiometricAnalyzer, current_date_vn
 from src.config import DEFAULT_ENV_FILE, Settings, get_settings
 from src.drive_exporter import render_markdown_report
+from src.intervals_client import IntervalsAPIError
 from src.main import run_pipeline
 from src.models import WeeklySnapshot
 from src.storage import BiometricStorage
 
 logger = logging.getLogger("biometric_mcp")
+_SYNC_LOCK = threading.Lock()
 
 
 class BearerTokenMiddleware:
@@ -74,12 +77,33 @@ def create_mcp_server(settings: Settings | None = None) -> FastMCP:
         instructions=(
             "Provides holistic physiological readiness (RHR, Sleep, Banister CTL/ATL/TSB/ACWR), "
             "multi-sport workout telemetry (Strength, Badminton, Running, Cycling, HIIT, Walking), "
-            "rolling WoW/MoM comparisons, and optional .FIT pool-swim sensor audit from SQLite."
+            "rolling WoW/MoM comparisons, and optional .FIT pool-swim sensor audit from SQLite. "
+            "When answering questions about 'today' or latest status and `sync_recommended` is True "
+            "(local SQLite lags behind `current_date_vn`), call `trigger_data_sync` first if live sync is enabled."
         ),
     )
 
     def _get_storage() -> BiometricStorage:
         return BiometricStorage(cfg.sqlite_db_path)
+
+    def _resolve_anchor_and_freshness(
+        storage: BiometricStorage,
+    ) -> tuple[date, date, int | None, bool, bool]:
+        today_vn = current_date_vn()
+        latest_recorded = (
+            storage.get_latest_recorded_date(max_date=today_vn)
+            or storage.get_latest_recorded_date()
+        )
+        is_empty = latest_recorded is None
+        anchor = latest_recorded or today_vn
+        staleness_days = max(0, (today_vn - latest_recorded).days) if latest_recorded else None
+        is_mock = cfg.biometric_mock_mode or cfg.sqlite_db_path.name.lower().startswith("mock_")
+        sync_recommended = (
+            not is_mock
+            and cfg.has_intervals_credentials()
+            and (is_empty or (staleness_days is not None and staleness_days >= 1))
+        )
+        return anchor, today_vn, staleness_days, is_empty, sync_recommended
 
     @mcp.tool()
     def get_recovery_and_wellness_summary(
@@ -94,7 +118,9 @@ def create_mcp_server(settings: Settings | None = None) -> FastMCP:
         """
         safe_days = max(1, min(int(days), 60))
         storage = _get_storage()
-        anchor_date = storage.get_latest_recorded_date() or current_date_vn()
+        anchor_date, today_vn, staleness_days, is_empty, sync_rec = (
+            _resolve_anchor_and_freshness(storage)
+        )
         query_start = anchor_date - timedelta(days=69)
 
         wellness_hist = storage.get_wellness_range(query_start, anchor_date)
@@ -119,6 +145,10 @@ def create_mcp_server(settings: Settings | None = None) -> FastMCP:
 
         result: dict[str, Any] = {
             "as_of_date": snapshot.as_of_date.isoformat(),
+            "current_date_vn": today_vn.isoformat(),
+            "data_staleness_days": staleness_days,
+            "is_database_empty": is_empty,
+            "sync_recommended": sync_rec,
             "timezone": snapshot.timezone_name,
             "requested_days": safe_days,
             "is_first_monday_of_month": snapshot.is_first_monday_of_month,
@@ -157,7 +187,9 @@ def create_mcp_server(settings: Settings | None = None) -> FastMCP:
         """
         safe_days = max(1, min(int(days), 90))
         storage = _get_storage()
-        anchor_date = storage.get_latest_recorded_date() or current_date_vn()
+        anchor_date, today_vn, staleness_days, _is_empty, sync_rec = (
+            _resolve_anchor_and_freshness(storage)
+        )
 
         curr_start = anchor_date - timedelta(days=safe_days - 1)
         prev_end = curr_start - timedelta(days=1)
@@ -178,6 +210,9 @@ def create_mcp_server(settings: Settings | None = None) -> FastMCP:
 
         return {
             "as_of_date": anchor_date.isoformat(),
+            "current_date_vn": today_vn.isoformat(),
+            "data_staleness_days": staleness_days,
+            "sync_recommended": sync_rec,
             "window_days": safe_days,
             "current_window": {
                 "start": curr_start.isoformat(),
@@ -206,7 +241,7 @@ def create_mcp_server(settings: Settings | None = None) -> FastMCP:
         safe_days = max(1, min(int(days), 180))
         safe_limit = max(1, min(int(limit), 100))
         storage = _get_storage()
-        anchor_date = storage.get_latest_recorded_date() or current_date_vn()
+        anchor_date, _, _, _, _ = _resolve_anchor_and_freshness(storage)
         start_date = anchor_date - timedelta(days=safe_days - 1)
 
         records = storage.get_recent_activities(
@@ -330,13 +365,27 @@ def create_mcp_server(settings: Settings | None = None) -> FastMCP:
                 ),
             }
 
-        snapshot = run_pipeline(
-            settings=cfg,
-            days=safe_days,
-            dry_run=not sync_gdrive,
-            mock=False,
-            force_refresh_swim=force_refresh_swim,
-        )
+        try:
+            with _SYNC_LOCK:
+                snapshot = run_pipeline(
+                    settings=cfg,
+                    days=safe_days,
+                    dry_run=not sync_gdrive,
+                    mock=False,
+                    force_refresh_swim=force_refresh_swim,
+                )
+        except (IntervalsAPIError, ValueError, RuntimeError, OSError) as exc:
+            raw_msg = str(exc)
+            athlete_id = cfg.intervals_athlete_id.strip()
+            if athlete_id:
+                raw_msg = raw_msg.replace(athlete_id, "<athlete>")
+            logger.error("MCP trigger_data_sync failed: %s", raw_msg)
+            return {
+                "status": "error",
+                "reason": type(exc).__name__,
+                "message": raw_msg,
+            }
+
         return {
             "status": "synced",
             "days_synced": safe_days,
@@ -352,7 +401,7 @@ def create_mcp_server(settings: Settings | None = None) -> FastMCP:
 
     def _compute_snapshot(include_monthly: bool = False) -> WeeklySnapshot:
         storage = _get_storage()
-        anchor_date = storage.get_latest_recorded_date() or current_date_vn()
+        anchor_date, _, _, _, _ = _resolve_anchor_and_freshness(storage)
         query_start = anchor_date - timedelta(days=69)
         wellness_hist = storage.get_wellness_range(query_start, anchor_date)
         acts_hist = storage.get_activities_range(query_start, anchor_date)

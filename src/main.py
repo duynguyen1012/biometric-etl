@@ -408,6 +408,7 @@ def run_pipeline(
         )
     )
     storage = BiometricStorage(db_path=db_path)
+    storage.verify_or_recover_db()
 
     # --- 1. EXTRACT & TRANSFORM (MULTI-SPORT + INCREMENTAL SWIM DEBUG) ---
     if mock:
@@ -465,6 +466,8 @@ def run_pipeline(
     storage.upsert_wellness(fetched_wellness)
     storage.upsert_activities(fetched_activities)
     storage.upsert_swim_sessions(cleaned_swims)
+    if not mock:
+        storage.sync_cached_swim_metadata(fetched_activities)
     storage.checkpoint_wal()
 
     # --- 3. ANALYZE WoW, MoM & 30D BASELINES FROM SQLITE HISTORY ---
