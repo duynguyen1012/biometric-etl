@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import random
 import sys
 from datetime import date, datetime, time as dt_time, timedelta
@@ -39,6 +40,8 @@ def configure_logging(level_name: str) -> None:
         datefmt="%Y-%m-%d %H:%M:%S",
         stream=sys.stderr,
     )
+    for noisy_logger in ("httpx", "httpcore", "googleapiclient.discovery"):
+        logging.getLogger(noisy_logger).setLevel(logging.WARNING)
 
 
 def generate_mock_dataset(
@@ -485,14 +488,20 @@ def run_pipeline(
         force_include_monthly=include_monthly,
     )
 
-    logger.info(
-        "Analysis complete | Status=%s | Readiness=%d/100 | 7d Multi-Sport=%d sessions (%.0f kcal) | FirstMon=%s",
-        snapshot.recovery_status.value,
-        snapshot.recovery_score,
-        snapshot.multisport_wow.sessions_curr,
-        snapshot.multisport_wow.calories_curr,
-        snapshot.is_first_monday_of_month,
-    )
+    if os.getenv("GITHUB_ACTIONS", "").lower() == "true":
+        logger.info(
+            "Analysis complete for %s (CI privacy mode: personal biometric figures suppressed from public logs).",
+            snapshot.as_of_date.isoformat(),
+        )
+    else:
+        logger.info(
+            "Analysis complete | Status=%s | Readiness=%d/100 | 7d Multi-Sport=%d sessions (%.0f kcal) | FirstMon=%s",
+            snapshot.recovery_status.value,
+            snapshot.recovery_score,
+            snapshot.multisport_wow.sessions_curr,
+            snapshot.multisport_wow.calories_curr,
+            snapshot.is_first_monday_of_month,
+        )
 
     # --- 4. RENDER & EXPORT (LOCAL + GOOGLE DRIVE OVERWRITE) ---
     md_path, json_path = export_snapshot_locally(
@@ -511,8 +520,8 @@ def run_pipeline(
         try:
             settings.validate_for_gdrive()
             exporter = GoogleDriveExporter(settings)
-            uploaded_ids = exporter.publish_snapshot_files(md_path, json_path)
-            logger.info("Successfully synced reports to Google Drive: %s", uploaded_ids)
+            exporter.publish_snapshot_files(md_path, json_path)
+            logger.info("Successfully synced Markdown & JSON snapshot reports to Google Drive.")
         except ValueError as exc:
             if mock:
                 logger.warning(

@@ -87,17 +87,6 @@ jobs:
           fi
           python -m src.main "${ARGS[@]}"
 
-      - name: Upload Weekly Snapshot Artifacts
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: weekly-biometric-reports-${{ github.run_number }}
-          path: |
-            data/exports/latest_weekly_biometric_report.md
-            data/exports/latest_weekly_snapshot.json
-          if-no-files-found: warn
-          retention-days: 30
-
       - name: Send Failure Alert Webhook (Discord / Telegram)
         if: failure()
         continue-on-error: true

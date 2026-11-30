@@ -668,11 +668,7 @@ class GoogleDriveExporter:
                 fields="id, name",
             )
             updated = self._execute_with_retry(update_req, f"update('{remote_filename}')")
-            logger.info(
-                "Overwrote existing Google Drive file '%s' (fileId=%s).",
-                remote_filename,
-                updated.get("id"),
-            )
+            logger.info("Overwrote existing Google Drive file '%s'.", remote_filename)
             return str(updated["id"])
 
         try:
@@ -687,17 +683,12 @@ class GoogleDriveExporter:
             if exc.resp.status == 403 and "storageQuotaExceeded" in str(exc):
                 raise RuntimeError(
                     f"Google Drive từ chối tạo mới '{remote_filename}' do Service Account không có quota riêng trên My Drive cá nhân. "
-                    f"Hãy tạo sẵn 1 file trống trùng tên '{remote_filename}' trong thư mục Drive ({self.folder_id}) bằng tài khoản Google cá nhân "
+                    f"Hãy tạo sẵn 1 file trống trùng tên '{remote_filename}' trong thư mục Drive được chia sẻ bằng tài khoản Google cá nhân "
                     f"của bạn để Service Account ghi đè (files.update) vĩnh viễn không tốn quota."
                 ) from exc
             raise
 
-        logger.info(
-            "Created new Google Drive file '%s' in folder %s (fileId=%s).",
-            remote_filename,
-            self.folder_id,
-            created.get("id"),
-        )
+        logger.info("Created new Google Drive file '%s' in target folder.", remote_filename)
         return str(created["id"])
 
     def publish_snapshot_files(self, md_path: Path, json_path: Path) -> dict[str, str]:

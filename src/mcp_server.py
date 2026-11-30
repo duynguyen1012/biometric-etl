@@ -558,6 +558,8 @@ def main(argv: list[str] | None = None) -> int:
         stream=sys.stderr,
         force=True,
     )
+    for noisy_logger in ("httpx", "httpcore", "googleapiclient.discovery"):
+        logging.getLogger(noisy_logger).setLevel(logging.WARNING)
 
     if args.transport == "stdio":
         mcp = create_mcp_server(settings)
