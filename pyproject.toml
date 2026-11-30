@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "biometric-etl"
-version = "3.1.0"
+version = "3.2.0"
 description = "Automated Python ETL pipeline for holistic biometrics & multi-sport telemetry, rolling WoW/MoM analytics, FastMCP server & interactive dashboard."
 readme = "README.md"
 requires-python = ">=3.11"

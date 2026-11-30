@@ -1,0 +1,118 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 420" width="100%" height="auto" role="img" aria-label="Holistic Biometric and Multi-Sport ETL Platform Overview">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#f8fafc"/>
+      <stop offset="100%" stop-color="#eef2ff"/>
+    </linearGradient>
+    <linearGradient id="accentBlue" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#0284c7"/>
+      <stop offset="100%" stop-color="#4f46e5"/>
+    </linearGradient>
+    <filter id="cardShadow" x="-4%" y="-4%" width="108%" height="112%">
+      <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#0f172a" flood-opacity="0.06"/>
+    </filter>
+  </defs>
+
+  <!-- Outer Frame -->
+  <rect x="4" y="4" width="1192" height="412" rx="22" fill="url(#bgGrad)" stroke="#cbd5e1" stroke-width="1.5"/>
+
+  <!-- Top Header Strip -->
+  <rect x="28" y="24" width="42" height="42" rx="11" fill="url(#accentBlue)"/>
+  <text x="49" y="52" text-anchor="middle" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="21" font-weight="700" fill="#ffffff">B</text>
+  <text x="84" y="44" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="20" font-weight="700" fill="#0f172a">Holistic Biometric &amp; Multi-Sport Analytics Platform</text>
+  <text x="84" y="64" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="13" fill="#475569">End-to-End Wearable ETL • SQLite WAL Warehouse • FastAPI Dashboard • FastMCP AI Server • Monday Briefing</text>
+
+  <rect x="978" y="30" width="190" height="28" rx="14" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="1"/>
+  <circle cx="996" cy="44" r="4.5" fill="#10b981"/>
+  <text x="1008" y="48" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="12" font-weight="600" fill="#047857">70-Day Synthetic Demo</text>
+
+  <!-- Card 1: Physiological Readiness -->
+  <g filter="url(#cardShadow)">
+    <rect x="28" y="88" width="356" height="304" rx="16" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+  </g>
+  <text x="50" y="118" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="11" font-weight="700" letter-spacing="0.8" fill="#64748b">1. DAILY READINESS &amp; RECOVERY</text>
+  <rect x="286" y="102" width="76" height="22" rx="11" fill="#ecfdf5" stroke="#a7f3d0"/>
+  <text x="324" y="117" text-anchor="middle" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="11" font-weight="700" fill="#047857">OPTIMAL</text>
+
+  <!-- Semi-Gauge Arc -->
+  <path d="M 116 226 A 90 90 0 0 1 296 226" fill="none" stroke="#f1f5f9" stroke-width="18" stroke-linecap="round"/>
+  <path d="M 116 226 A 90 90 0 0 1 279 173" fill="none" stroke="#10b981" stroke-width="18" stroke-linecap="round"/>
+  <text x="206" y="212" text-anchor="middle" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="38" font-weight="700" fill="#0f172a">88</text>
+  <text x="206" y="232" text-anchor="middle" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="12" font-weight="500" fill="#64748b">/ 100 readiness score</text>
+
+  <!-- Mini KPIs inside Card 1 -->
+  <rect x="48" y="254" width="150" height="54" rx="10" fill="#f8fafc" stroke="#e2e8f0"/>
+  <text x="60" y="273" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="11" fill="#64748b">Resting HR (7d vs 30d)</text>
+  <text x="60" y="295" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="16" font-weight="700" fill="#0f172a">49.2 bpm <tspan font-size="12" font-weight="600" fill="#059669">-1.4</tspan></text>
+
+  <rect x="212" y="254" width="152" height="54" rx="10" fill="#f8fafc" stroke="#e2e8f0"/>
+  <text x="224" y="273" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="11" fill="#64748b">Sleep Duration &amp; Score</text>
+  <text x="224" y="295" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="16" font-weight="700" fill="#0f172a">7.6 hrs <tspan font-size="12" font-weight="600" fill="#0284c7">84/100</tspan></text>
+
+  <rect x="48" y="320" width="316" height="52" rx="10" fill="#f8fafc" stroke="#e2e8f0"/>
+  <text x="60" y="339" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="11" fill="#64748b">Banister Load Balance (Fitness / Fatigue / Form)</text>
+  <text x="60" y="359" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="14" font-weight="700" fill="#0f172a">CTL 27.4  •  ATL 29.1  •  TSB -1.7  •  <tspan fill="#4f46e5">ACWR 1.06</tspan></text>
+
+  <!-- Card 2: Multi-Sport Workload & 5-Zone HR Polarization -->
+  <g filter="url(#cardShadow)">
+    <rect x="404" y="88" width="412" height="304" rx="16" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+  </g>
+  <text x="426" y="118" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="11" font-weight="700" letter-spacing="0.8" fill="#64748b">2. MULTI-SPORT WORKLOAD &amp; 5-ZONE HR</text>
+  <text x="426" y="138" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="12" fill="#475569">Strength • Badminton • Running • Cycling • HIIT • Swim</text>
+
+  <!-- Horizontal Modality Bars -->
+  <text x="426" y="168" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="12" font-weight="600" fill="#1e293b">Badminton</text>
+  <rect x="522" y="156" width="210" height="14" rx="7" fill="#0284c7"/>
+  <text x="742" y="168" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="12" font-weight="600" fill="#334155">32% load</text>
+
+  <text x="426" y="196" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="12" font-weight="600" fill="#1e293b">Running</text>
+  <rect x="522" y="184" width="172" height="14" rx="7" fill="#6366f1"/>
+  <text x="704" y="196" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="12" font-weight="600" fill="#334155">26% load</text>
+
+  <text x="426" y="224" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="12" font-weight="600" fill="#1e293b">Strength</text>
+  <rect x="522" y="212" width="144" height="14" rx="7" fill="#10b981"/>
+  <text x="676" y="224" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="12" font-weight="600" fill="#334155">22% load</text>
+
+  <text x="426" y="252" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="12" font-weight="600" fill="#1e293b">Ride &amp; HIIT</text>
+  <rect x="522" y="240" width="130" height="14" rx="7" fill="#f59e0b"/>
+  <text x="662" y="252" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="12" font-weight="600" fill="#334155">20% load</text>
+
+  <!-- 5-Zone Stacked Bar -->
+  <line x1="426" y1="278" x2="794" y2="278" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="426" y="302" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="12" font-weight="700" fill="#0f172a">5-Zone Cardiovascular Polarization (80/20 Base)</text>
+
+  <rect x="426" y="314" width="82" height="16" rx="4" fill="#94a3b8"/>
+  <rect x="510" y="314" width="154" height="16" rx="4" fill="#0ea5e9"/>
+  <rect x="666" y="314" width="64" height="16" rx="4" fill="#10b981"/>
+  <rect x="732" y="314" width="40" height="16" rx="4" fill="#f59e0b"/>
+  <rect x="774" y="314" width="20" height="16" rx="4" fill="#e11d48"/>
+
+  <text x="426" y="352" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="11" fill="#475569">Z1–Z2 Aerobic: <tspan font-weight="700" fill="#0284c7">68%</tspan>  •  Z3–Z4 Tempo: <tspan font-weight="700" fill="#059669">25%</tspan>  •  Z5 Peak: <tspan font-weight="700" fill="#e11d48">7%</tspan></text>
+  <text x="426" y="372" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="11" fill="#64748b">Foster Monotony: 1.48  •  Conditional .FIT Pool Swim Denoiser</text>
+
+  <!-- Card 3: AI Agent MCP & Automated Briefing -->
+  <g filter="url(#cardShadow)">
+    <rect x="836" y="88" width="336" height="304" rx="16" fill="#0f172a" stroke="#1e293b" stroke-width="1"/>
+  </g>
+  <text x="858" y="118" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="11" font-weight="700" letter-spacing="0.8" fill="#38bdf8">3. AI AGENT MCP &amp; CLOUD BRIEFING</text>
+
+  <!-- User Prompt Bubble -->
+  <rect x="858" y="136" width="292" height="54" rx="10" fill="#1e293b"/>
+  <text x="872" y="156" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="11" font-weight="600" fill="#94a3b8">You (Claude / Cursor / Antigravity):</text>
+  <text x="872" y="176" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="12" fill="#f8fafc">"Am I recovered enough for Badminton tonight?"</text>
+
+  <!-- MCP Tool Call Pill -->
+  <rect x="858" y="202" width="292" height="32" rx="8" fill="#172554" stroke="#1d4ed8" stroke-width="1"/>
+  <text x="872" y="222" font-family="Consolas, monospace" font-size="11" fill="#93c5fd">⚡ MCP → get_recovery_and_wellness_summary()</text>
+
+  <!-- AI Response Bubble -->
+  <rect x="858" y="246" width="292" height="86" rx="10" fill="#1e293b"/>
+  <text x="872" y="266" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="11" font-weight="600" fill="#34d399">AI Performance Coach:</text>
+  <text x="872" y="286" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="11.5" fill="#e2e8f0">Readiness is 88/100 (RHR -1.4 bpm vs 30d base,</text>
+  <text x="872" y="304" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="11.5" fill="#e2e8f0">7.6h sleep, ACWR 1.06). Cleared for full match</text>
+  <text x="872" y="322" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="11.5" fill="#e2e8f0">intensity; keep 15m Z1 cooldown afterward.</text>
+
+  <!-- Monday Cron Footer -->
+  <rect x="858" y="344" width="292" height="30" rx="8" fill="#022c22" stroke="#065f46" stroke-width="1"/>
+  <text x="1004" y="363" text-anchor="middle" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="11" font-weight="600" fill="#6ee7b7">🕒 Mon 08:15 UTC+7 → Google Drive → Gemini</text>
+</svg>
