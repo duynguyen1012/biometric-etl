@@ -24,7 +24,7 @@ Consumer wearables lock multi-sport and overnight wellness telemetry inside prop
 2. **Multi-Horizon Workload & Intensity Analytics (`WoW` + Adaptive `MoM`):**
    Tracks every sport modality in `activities_all` with proportional load share (`%`), duration-weighted average/peak heart rate, calorie expenditure, and session highlights. Automatically detects the **First Monday of each month** (`Asia/Ho_Chi_Minh`) to expand full calendar-month comparisons alongside weekly rolling 30-day trends.
 3. **Zero-Quota Headless Google Drive Sync & SQLite `WAL` Checkpointing:**
-   Bypasses GCP Service Account 0-byte creation quotas (`HTTP 403 storageQuotaExceeded`) on personal Google Drive via deterministic fixed-file `files.update()` media overwrites for Monday `05:30 UTC+7` **Gemini Spark** briefings. Executes `PRAGMA wal_checkpoint(TRUNCATE)` after upserts so GitHub Actions cache archives and multi-container Docker volumes always read a single consistent `.db` file.
+   Bypasses GCP Service Account 0-byte creation quotas (`HTTP 403 storageQuotaExceeded`) on personal Google Drive via deterministic fixed-file `files.update()` media overwrites for Monday `08:15 UTC+7` **Gemini Spark** briefings. Executes `PRAGMA wal_checkpoint(TRUNCATE)` after upserts so GitHub Actions cache archives and multi-container Docker volumes always read a single consistent `.db` file.
 4. **Extensible Telemetry & Conditional Signal Denoising:**
    Designed with modular sport processors that activate only when relevant—including an incremental binary `.FIT` pool-lap denoiser (`SwimDebugger`) that parses ANT+ `length` frames via `fitdecode` to merge mid-pool accelerometer split pairs (`MID_POOL_SPLIT_PAIR`) for historical swims, while automatically hiding swim sub-sections across Markdown reports and Dashboard views whenever zero pool sessions occur.
 
@@ -60,7 +60,7 @@ flowchart LR
     ANALYZER --> GDRIVE
     DB <--> MCP
     DB --> DASH
-    ALERT -.->|"05:30 Mon UTC+7 / Failure Hook"| CLIENT
+    ALERT -.->|"08:15 Mon UTC+7 / Failure Hook"| CLIENT
 ```
 
 ---
@@ -143,7 +143,7 @@ docker compose up -d dashboard mcp-server
 biometric-etl/
 ├── .github/workflows/
 │   ├── ci.yml                     # Secret/PII leak guard + pytest + E2E mock smoke tests
-│   └── weekly_etl.yml             # Scheduled Monday 05:30 UTC+7 ETL + failure webhook alert
+│   └── weekly_etl.yml             # Scheduled Monday 08:15 UTC+7 ETL + failure webhook alert
 ├── docs/
 │   └── index.html                 # Standalone interactive multi-sport demo (GitHub Pages)
 ├── src/
