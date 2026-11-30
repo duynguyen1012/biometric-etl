@@ -90,8 +90,11 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Run unit & integration test suite
-        run: pytest -v
+      - name: Run static code analysis (Ruff Linter)
+        run: ruff check src tests
+
+      - name: Run unit & integration test suite with coverage
+        run: pytest -v --cov=src --cov-report=term-missing
 
       - name: Verify zero-secret E2E mock ETL pipeline (70 days)
         run: |
@@ -99,7 +102,9 @@ jobs:
           test -s data/exports/latest_weekly_biometric_report.md
           test -s data/exports/latest_weekly_snapshot.json
 
-      - name: Verify standalone static dashboard export
+      - name: Verify standalone static dashboard export & template parity
         run: |
           python -m src.main --export-demo-dashboard /tmp/demo.html
           test -s /tmp/demo.html
+          test -s docs/index.html
+          python -c "from pathlib import Path; h = Path('docs/index.html').read_text('utf-8'); assert '5-Zone Cardiovascular Polarization' in h and 'Holistic Biometric & Multi-Sport Analytics' in h"

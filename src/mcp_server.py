@@ -127,6 +127,8 @@ def create_mcp_server(settings: Settings | None = None) -> FastMCP:
             "status_flags": snapshot.status_flags,
             "summary_vi": snapshot.status_summary_vi,
             "training_load": snapshot.training_load.model_dump(mode="json"),
+            "hr_zones_7d": snapshot.hr_zones_7d.model_dump(mode="json"),
+            "recovery_correlation": snapshot.recovery_correlation.model_dump(mode="json"),
             "biometric_wow_and_30d": {
                 k: v.model_dump(mode="json")
                 for k, v in snapshot.biometric_baselines.items()
@@ -294,6 +296,7 @@ def create_mcp_server(settings: Settings | None = None) -> FastMCP:
     def trigger_data_sync(
         days: int = 14,
         force_refresh_swim: bool = False,
+        sync_gdrive: bool = False,
     ) -> dict[str, Any]:
         """Pull latest Wellness and Multi-Sport workouts from Intervals.icu into SQLite.
 
@@ -303,6 +306,7 @@ def create_mcp_server(settings: Settings | None = None) -> FastMCP:
         Args:
             days: Number of trailing days to synchronize from Intervals.icu (default 14, max 90).
             force_refresh_swim: When True, re-downloads binary .FIT files even for cached swims.
+            sync_gdrive: When True, also overwrites the latest Markdown & JSON reports on Google Drive.
         """
         safe_days = max(1, min(int(days), 90))
         db_name = cfg.sqlite_db_path.name.lower()
@@ -329,19 +333,21 @@ def create_mcp_server(settings: Settings | None = None) -> FastMCP:
         snapshot = run_pipeline(
             settings=cfg,
             days=safe_days,
-            dry_run=True,
+            dry_run=not sync_gdrive,
             mock=False,
             force_refresh_swim=force_refresh_swim,
         )
         return {
             "status": "synced",
             "days_synced": safe_days,
+            "synced_to_gdrive": sync_gdrive,
             "force_refresh_swim": force_refresh_swim,
             "as_of_date": snapshot.as_of_date.isoformat(),
             "recovery_status": snapshot.recovery_status.value,
             "readiness_score": snapshot.recovery_score,
             "multisport_sessions_7d": snapshot.multisport_wow.sessions_curr,
             "multisport_calories_7d": snapshot.multisport_wow.calories_curr,
+            "hr_polarization_7d": snapshot.hr_zones_7d.polarization_status,
         }
 
     def _compute_snapshot(include_monthly: bool = False) -> WeeklySnapshot:

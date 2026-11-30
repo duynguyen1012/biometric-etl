@@ -341,7 +341,7 @@ def test_incremental_fit_download_and_force_refresh(tmp_path: Path) -> None:
         def __init__(self, _cfg: Settings) -> None:
             pass
 
-        def __enter__(self) -> "FakeIntervalsClient":
+        def __enter__(self) -> FakeIntervalsClient:
             return self
 
         def __exit__(self, *args: object) -> None:

@@ -457,3 +457,96 @@ def test_sqlite_activities_all_upsert_idempotency_and_drive_overwrite(tmp_path: 
     }
     assert files_resource.update.call_count == 1
     assert files_resource.create.call_count == 1
+
+
+def test_hr_zones_foster_monotony_recovery_lag_and_auto_migration(tmp_path: Path) -> None:
+    """Verify 7->5 zone HR normalization, Foster monotony/strain, recovery lag, and SQLite auto-migration."""
+    import sqlite3
+    from src.intervals_client import IntervalsClient
+
+    # 1. 7-zone Friel array collapses Z5a/Z5b/Z5c into Z5
+    zones = IntervalsClient.normalize_hr_zone_times([300, 900, 300, 180, 60, 40, 20])
+    assert zones == [300, 900, 300, 180, 120]
+
+    # 2. Legacy SQLite schema without `trimp` & `hr_zones_json` auto-migrates in place
+    legacy_db = tmp_path / "legacy_schema.db"
+    conn = sqlite3.connect(str(legacy_db))
+    conn.execute(
+        """
+        CREATE TABLE activities_all (
+            activity_id TEXT PRIMARY KEY,
+            start_date_local TEXT NOT NULL,
+            activity_date TEXT NOT NULL,
+            type TEXT NOT NULL,
+            name TEXT NOT NULL,
+            moving_time_sec REAL NOT NULL,
+            distance_m REAL,
+            calories REAL,
+            avg_hr REAL,
+            max_hr REAL,
+            icu_training_load REAL,
+            updated_at TEXT NOT NULL
+        );
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    storage = BiometricStorage(legacy_db)
+    as_of = date(2026, 11, 29)
+    wellness: list[Wellness] = []
+    acts: list[ActivityRecord] = []
+
+    for i in range(20):
+        d = as_of - timedelta(days=19 - i)
+        is_hard = i % 2 == 0
+        # Next-morning RHR rises after hard days
+        prev_was_hard = (i - 1) >= 0 and (i - 1) % 2 == 0
+        wellness.append(
+            Wellness(
+                date=d,
+                rhr_bpm=54.0 if prev_was_hard else 50.0,
+                sleep_total_min=450.0,
+                sleep_score=77.0 if is_hard else 85.0,
+                sleep_quality=2,
+                ctl=25.0,
+                atl=28.0,
+            )
+        )
+        if is_hard:
+            acts.append(
+                ActivityRecord(
+                    activity_id=f"hard_{i}",
+                    start_date_local=datetime(d.year, d.month, d.day, 19, 30),
+                    activity_date=d,
+                    type="Badminton",
+                    name="Evening Badminton",
+                    moving_time_sec=3600.0,
+                    calories=420.0,
+                    avg_hr=148.0,
+                    max_hr=180.0,
+                    icu_training_load=40.0,
+                    trimp=52.0,
+                    hr_zone_sec=[600, 1800, 600, 420, 180],
+                )
+            )
+
+    storage.upsert_wellness(wellness)
+    storage.upsert_activities(acts)
+    roundtrip_acts = storage.get_activities_range(as_of - timedelta(days=19), as_of)
+    assert roundtrip_acts[-1].hr_zone_sec == [600, 1800, 600, 420, 180]
+    assert roundtrip_acts[-1].trimp == pytest.approx(52.0)
+
+    analyzer = BiometricAnalyzer()
+    snap = analyzer.build_weekly_snapshot(
+        storage.get_wellness_range(as_of - timedelta(days=19), as_of),
+        [],
+        as_of_date=as_of,
+        activities=roundtrip_acts,
+    )
+    assert snap.hr_zones_7d.total_tracked_min > 0
+    assert snap.hr_zones_7d.low_aerobic_pct == pytest.approx(66.7, abs=0.2)
+    assert snap.hr_zones_7d.polarization_status == "POLARIZED_AEROBIC_BASE"
+    assert snap.training_load.weekly_monotony is not None
+    assert snap.training_load.weekly_strain is not None
+    assert snap.recovery_correlation.hard_day_rhr_delta_bpm == pytest.approx(4.0, abs=0.1)

@@ -207,8 +207,8 @@ def test_split_pair_merge_preserves_exact_total_time_and_strokes() -> None:
         RawSwimLap(lap_index=6, is_active=True, distance_m=25.0, duration_sec=20.0, strokes=4, stroke_type="breaststroke"),
         RawSwimLap(lap_index=7, is_active=True, distance_m=25.0, duration_sec=30.0, strokes=6, stroke_type="breaststroke"),
     ]
-    raw_total_time = sum(l.duration_sec for l in laps)
-    raw_total_strokes = sum(l.strokes or 0 for l in laps)
+    raw_total_time = sum(lap.duration_sec for lap in laps)
+    raw_total_strokes = sum(lap.strokes or 0 for lap in laps)
 
     debugger = SwimDebugger()
     cleaned = debugger.clean_session(
@@ -224,7 +224,7 @@ def test_split_pair_merge_preserves_exact_total_time_and_strokes() -> None:
     assert cleaned.true_distance_m == 150.0
     # 100% of time and strokes preserved!
     assert cleaned.true_moving_time_sec == pytest.approx(raw_total_time)
-    valid_strokes_sum = sum(l.strokes or 0 for l in cleaned.laps if not l.is_phantom)
+    valid_strokes_sum = sum(lap.strokes or 0 for lap in cleaned.laps if not lap.is_phantom)
     assert valid_strokes_sum == raw_total_strokes
     assert cleaned.true_strokes_per_25m == pytest.approx(raw_total_strokes / 6.0, abs=0.1)
 

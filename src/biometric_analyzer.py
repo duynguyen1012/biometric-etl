@@ -5,15 +5,18 @@ from __future__ import annotations
 import statistics
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone, tzinfo
-from typing import Callable, Literal
+from typing import Literal
+from collections.abc import Callable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from src.models import (
     ActivityRecord,
     CleanedSwimSession,
+    HRZoneDistribution,
     MetricComparison,
     MonthlyMetricComparison,
     MultiSportPeriodComparison,
+    RecoveryCorrelationSummary,
     RecoveryStatus,
     SportGroupComparison,
     SwimPeriodSummary,
@@ -355,9 +358,46 @@ class BiometricAnalyzer:
         )
 
     @staticmethod
-    def _extract_training_load_snapshot(records_30d: list[Wellness]) -> TrainingLoadSnapshot:
+    def _extract_training_load_snapshot(
+        records_30d: list[Wellness],
+        acts_7d: list[ActivityRecord] | None = None,
+        window_7d_start: date | None = None,
+        as_of_date: date | None = None,
+    ) -> TrainingLoadSnapshot:
+        monotony: float | None = None
+        strain: float | None = None
+        max_streak = 0
+
+        if acts_7d is not None and window_7d_start is not None and as_of_date is not None:
+            daily_loads: list[float] = []
+            streak = 0
+            cur = window_7d_start
+            load_by_day: dict[date, float] = defaultdict(float)
+            for a in acts_7d:
+                load_by_day[a.activity_date] += a.icu_training_load or 0.0
+            while cur <= as_of_date:
+                d_load = round(load_by_day[cur], 2)
+                daily_loads.append(d_load)
+                if d_load >= 28.0:
+                    streak += 1
+                    max_streak = max(max_streak, streak)
+                else:
+                    streak = 0
+                cur += timedelta(days=1)
+
+            total_7d_load = sum(daily_loads)
+            if len(daily_loads) >= 2 and total_7d_load > 0:
+                mean_l = statistics.mean(daily_loads)
+                sd_l = statistics.stdev(daily_loads)
+                monotony = round(mean_l / sd_l, 2) if sd_l > 0.5 else round(mean_l, 2)
+                strain = round(total_7d_load * monotony, 1)
+
         if not records_30d:
-            return TrainingLoadSnapshot()
+            return TrainingLoadSnapshot(
+                weekly_monotony=monotony,
+                weekly_strain=strain,
+                max_consecutive_hard_days=max_streak,
+            )
         latest = records_30d[-1]
         latest_vo2 = next(
             (r.vo2max for r in reversed(records_30d) if r.vo2max is not None), None
@@ -373,6 +413,148 @@ class BiometricAnalyzer:
             latest_ramp_rate=latest.ramp_rate,
             latest_vo2max=latest_vo2,
             latest_weight_kg=latest_wt,
+            weekly_monotony=monotony,
+            weekly_strain=strain,
+            max_consecutive_hard_days=max_streak,
+        )
+
+    @staticmethod
+    def summarize_hr_zones(activities: list[ActivityRecord]) -> HRZoneDistribution:
+        """Aggregate 5-zone HR durations [Z1..Z5] and classify 80/20 polarization."""
+        totals_sec = [0, 0, 0, 0, 0]
+        for act in activities:
+            if len(act.hr_zone_sec) >= 5:
+                for idx in range(5):
+                    totals_sec[idx] += max(0, int(act.hr_zone_sec[idx]))
+
+        tot_sec = sum(totals_sec)
+        if tot_sec <= 0:
+            return HRZoneDistribution()
+
+        mins = [round(s / 60.0, 1) for s in totals_sec]
+        tot_min = round(tot_sec / 60.0, 1)
+        low_pct = round(((totals_sec[0] + totals_sec[1]) / tot_sec) * 100.0, 1)
+        mod_pct = round(((totals_sec[2] + totals_sec[3]) / tot_sec) * 100.0, 1)
+        high_pct = round((totals_sec[4] / tot_sec) * 100.0, 1)
+
+        if low_pct >= 65.0 and high_pct <= 20.0:
+            status = "POLARIZED_AEROBIC_BASE"
+            note_vi = f"Phân cực tốt (nền Aerobic Z1–Z2 chiếm {low_pct:.0f}%, Z5 yếm khí {high_pct:.0f}%)."
+            note_en = f"Well-polarized aerobic base (Z1–Z2 {low_pct:.0f}%, Z5 anaerobic {high_pct:.0f}%)."
+        elif high_pct > 22.0 or (mod_pct + high_pct) >= 60.0:
+            status = "HIGH_INTENSITY_HEAVY"
+            note_vi = (
+                f"Tỷ trọng ngưỡng & yếm khí cao (Z3–Z4 {mod_pct:.0f}%, Z5 {high_pct:.0f}%) — "
+                "cần xen kẽ thêm buổi Z1–Z2 hồi phục."
+            )
+            note_en = (
+                f"High threshold/anaerobic density (Z3–Z4 {mod_pct:.0f}%, Z5 {high_pct:.0f}%) — "
+                "prioritize Z1–Z2 aerobic recovery."
+            )
+        else:
+            status = "BALANCED_HYBRID"
+            note_vi = f"Phân bổ hỗn hợp cân bằng (Z1–Z2 {low_pct:.0f}% • Z3–Z4 {mod_pct:.0f}% • Z5 {high_pct:.0f}%)."
+            note_en = f"Balanced hybrid distribution (Z1–Z2 {low_pct:.0f}% • Z3–Z4 {mod_pct:.0f}% • Z5 {high_pct:.0f}%)."
+
+        return HRZoneDistribution(
+            z1_min=mins[0],
+            z2_min=mins[1],
+            z3_min=mins[2],
+            z4_min=mins[3],
+            z5_min=mins[4],
+            total_tracked_min=tot_min,
+            low_aerobic_pct=low_pct,
+            moderate_tempo_pct=mod_pct,
+            high_anaerobic_pct=high_pct,
+            polarization_status=status,
+            polarization_note_vi=note_vi,
+            polarization_note_en=note_en,
+        )
+
+    @staticmethod
+    def compute_recovery_correlation(
+        wellness_records: list[Wellness],
+        activities: list[ActivityRecord],
+        as_of_date: date,
+    ) -> RecoveryCorrelationSummary:
+        """Analyze personalized lag effect of high daily load & late workouts on next-day RHR & sleep."""
+        wellness_by_date = {w.date: w for w in wellness_records}
+        load_by_date: dict[date, float] = defaultdict(float)
+        late_dates_30d: set[date] = set()
+        cutoff_30d = as_of_date - timedelta(days=29)
+
+        for act in activities:
+            load_by_date[act.activity_date] += act.icu_training_load or 0.0
+            if act.activity_date >= cutoff_30d and act.start_date_local.hour >= 19:
+                late_dates_30d.add(act.activity_date)
+
+        hard_next_rhrs: list[float] = []
+        easy_next_rhrs: list[float] = []
+        late_sleep_scores: list[float] = []
+        normal_sleep_scores: list[float] = []
+
+        sorted_dates = sorted(wellness_by_date.keys())
+        for d in sorted_dates:
+            w_today = wellness_by_date[d]
+            if d >= cutoff_30d and w_today.sleep_score is not None:
+                if d in late_dates_30d:
+                    late_sleep_scores.append(w_today.sleep_score)
+                else:
+                    normal_sleep_scores.append(w_today.sleep_score)
+
+            w_next = wellness_by_date.get(d + timedelta(days=1))
+            if w_next is None or w_next.rhr_bpm is None:
+                continue
+            day_load = load_by_date.get(d, 0.0)
+            if day_load >= 28.0:
+                hard_next_rhrs.append(w_next.rhr_bpm)
+            elif day_load <= 12.0:
+                easy_next_rhrs.append(w_next.rhr_bpm)
+
+        sample_pairs = len(hard_next_rhrs) + len(easy_next_rhrs)
+        avg_hard_rhr = round(statistics.mean(hard_next_rhrs), 1) if hard_next_rhrs else None
+        avg_easy_rhr = round(statistics.mean(easy_next_rhrs), 1) if easy_next_rhrs else None
+        rhr_delta = (
+            round(avg_hard_rhr - avg_easy_rhr, 1)
+            if avg_hard_rhr is not None and avg_easy_rhr is not None
+            else None
+        )
+        avg_late_slp = round(statistics.mean(late_sleep_scores), 1) if late_sleep_scores else None
+        avg_norm_slp = round(statistics.mean(normal_sleep_scores), 1) if normal_sleep_scores else None
+
+        if rhr_delta is not None:
+            vi_parts = [
+                f"Sau ngày tải cao (≥28 load), RHR sáng hôm sau TB là {avg_hard_rhr:.1f} bpm "
+                f"({rhr_delta:+.1f} bpm so với sau ngày nhẹ/nghỉ {avg_easy_rhr:.1f} bpm)."
+            ]
+            en_parts = [
+                f"Following high-load days (≥28 ICU load), next-morning RHR averages {avg_hard_rhr:.1f} bpm "
+                f"({rhr_delta:+.1f} bpm vs {avg_easy_rhr:.1f} bpm after easy/rest days)."
+            ]
+            if avg_late_slp is not None and avg_norm_slp is not None:
+                slp_diff = round(avg_late_slp - avg_norm_slp, 1)
+                vi_parts.append(
+                    f"Các buổi tập tối muộn (≥19:00, {len(late_dates_30d)} ngày/30d) có Sleep Score TB {avg_late_slp:.1f} ({slp_diff:+.1f} điểm)."
+                )
+                en_parts.append(
+                    f"Late evening sessions (≥19:00, {len(late_dates_30d)}d in 30d) average Sleep Score {avg_late_slp:.1f} ({slp_diff:+.1f} pts)."
+                )
+            insight_vi = " ".join(vi_parts)
+            insight_en = " ".join(en_parts)
+        else:
+            insight_vi = "Đang tích lũy thêm cặp ngày tải cao vs ngày nghỉ để hiệu chỉnh độ nhạy RHR cá nhân."
+            insight_en = "Accumulating paired high-load vs rest days to calibrate personal RHR lag sensitivity."
+
+        return RecoveryCorrelationSummary(
+            sample_pairs=sample_pairs,
+            avg_next_rhr_after_hard_day=avg_hard_rhr,
+            avg_next_rhr_after_easy_day=avg_easy_rhr,
+            hard_day_rhr_delta_bpm=rhr_delta,
+            late_workouts_count_30d=len(late_dates_30d),
+            avg_sleep_score_after_late_workout=avg_late_slp,
+            avg_sleep_score_baseline=avg_norm_slp,
+            insight_vi=insight_vi,
+            insight_en=insight_en,
         )
 
     @staticmethod
@@ -817,9 +999,31 @@ class BiometricAnalyzer:
             if m_comp.days_curr > 0 or m_comp.days_prev > 0:
                 monthly_biometrics[key] = m_comp
 
-        load_snapshot = self._extract_training_load_snapshot(wellness_30d)
+        load_snapshot = self._extract_training_load_snapshot(
+            wellness_30d,
+            acts_7d=acts_curr_7d,
+            window_7d_start=window_7d_start,
+            as_of_date=as_of_date,
+        )
         status, score, flags, summary_vi = self.evaluate_recovery(
             wellness_7d, baselines, load_snapshot
+        )
+        if (
+            load_snapshot.weekly_monotony is not None
+            and load_snapshot.weekly_monotony >= 2.2
+            and "HIGH_TRAINING_MONOTONY" not in flags
+        ):
+            flags.append("HIGH_TRAINING_MONOTONY")
+        if (
+            load_snapshot.max_consecutive_hard_days >= 4
+            and "CONSECUTIVE_HARD_DAYS_STREAK" not in flags
+        ):
+            flags.append("CONSECUTIVE_HARD_DAYS_STREAK")
+
+        hr_zones_7d = self.summarize_hr_zones(acts_curr_7d)
+        hr_zones_curr_month = self.summarize_hr_zones(acts_curr_month)
+        recovery_corr = self.compute_recovery_correlation(
+            sorted_wellness, effective_activities, as_of_date
         )
 
         multisport_wow = self.summarize_multisport_comparison(
@@ -872,6 +1076,9 @@ class BiometricAnalyzer:
             status_flags=flags,
             status_summary_vi=summary_vi,
             training_load=load_snapshot,
+            hr_zones_7d=hr_zones_7d,
+            hr_zones_curr_month=hr_zones_curr_month,
+            recovery_correlation=recovery_corr,
             unavailable_metrics=unavailable_metrics,
             biometric_baselines=baselines,
             monthly_biometrics=monthly_biometrics,

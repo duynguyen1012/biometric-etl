@@ -79,6 +79,7 @@ def generate_mock_dataset(
         # 1. Active Recovery / Mobility Walk (Mon..Sat)
         if dow != 6:
             walk_dt = datetime.combine(cur_date, dt_time(hour=12, minute=20))
+            walk_dur = float(rng.randint(900, 1500))
             walk_load = 4.0
             daily_load += walk_load
             all_activities.append(
@@ -88,18 +89,21 @@ def generate_mock_dataset(
                     activity_date=cur_date,
                     type="Walk",
                     name="Midday Brisk Walk",
-                    moving_time_sec=float(rng.randint(900, 1500)),
+                    moving_time_sec=walk_dur,
                     distance_m=float(rng.randint(1200, 2200)),
                     calories=float(rng.randint(65, 115)),
                     avg_hr=float(rng.randint(102, 112)),
                     max_hr=float(rng.randint(120, 130)),
                     icu_training_load=walk_load,
+                    trimp=round(walk_dur / 180.0, 1),
+                    hr_zone_sec=[int(walk_dur * 0.78), int(walk_dur * 0.22), 0, 0, 0],
                 )
             )
 
         # 2. Strength / Resistance Training on Tue, Thu & Sat
         if dow in (1, 3, 5):
             gym_dt = datetime.combine(cur_date, dt_time(hour=17, minute=30))
+            gym_dur = float(rng.randint(2700, 3600))
             gym_load = float(rng.randint(20, 28))
             daily_load += gym_load
             all_activities.append(
@@ -109,12 +113,20 @@ def generate_mock_dataset(
                     activity_date=cur_date,
                     type="Workout",
                     name="Strength & Conditioning",
-                    moving_time_sec=float(rng.randint(2700, 3600)),
+                    moving_time_sec=gym_dur,
                     distance_m=None,
                     calories=float(rng.randint(240, 330)),
                     avg_hr=float(rng.randint(116, 126)),
                     max_hr=float(rng.randint(146, 158)),
                     icu_training_load=gym_load,
+                    trimp=round(gym_load * 1.15, 1),
+                    hr_zone_sec=[
+                        int(gym_dur * 0.35),
+                        int(gym_dur * 0.38),
+                        int(gym_dur * 0.20),
+                        int(gym_dur * 0.07),
+                        0,
+                    ],
                 )
             )
 
@@ -138,12 +150,21 @@ def generate_mock_dataset(
                     avg_hr=float(rng.randint(146, 156)),
                     max_hr=float(rng.randint(168, 178)),
                     icu_training_load=run_load,
+                    trimp=round(run_load * 1.3, 1),
+                    hr_zone_sec=[
+                        int(run_dur * 0.08),
+                        int(run_dur * 0.48),
+                        int(run_dur * 0.26),
+                        int(run_dur * 0.14),
+                        int(run_dur * 0.04),
+                    ],
                 )
             )
 
         # 4. Badminton Match Play on Wed evening & Sun afternoon
         if dow == 2 or (dow == 6 and offset % 2 == 0):
-            bad_dt = datetime.combine(cur_date, dt_time(hour=19, minute=0))
+            bad_dt = datetime.combine(cur_date, dt_time(hour=19, minute=15))
+            bad_dur = float(rng.randint(3000, 4200))
             bad_load = float(rng.randint(36, 50))
             daily_load += bad_load
             all_activities.append(
@@ -153,18 +174,27 @@ def generate_mock_dataset(
                     activity_date=cur_date,
                     type="Badminton",
                     name="Club Badminton Session",
-                    moving_time_sec=float(rng.randint(3000, 4200)),
+                    moving_time_sec=bad_dur,
                     distance_m=None,
                     calories=float(rng.randint(360, 490)),
                     avg_hr=float(rng.randint(142, 152)),
                     max_hr=float(rng.randint(174, 184)),
                     icu_training_load=bad_load,
+                    trimp=round(bad_load * 1.25, 1),
+                    hr_zone_sec=[
+                        int(bad_dur * 0.12),
+                        int(bad_dur * 0.28),
+                        int(bad_dur * 0.28),
+                        int(bad_dur * 0.20),
+                        int(bad_dur * 0.12),
+                    ],
                 )
             )
 
         # 5. Endurance Cycling on Sunday morning
         if dow == 6:
             ride_dt = datetime.combine(cur_date, dt_time(hour=7, minute=0))
+            ride_dur = float(rng.randint(2400, 3900))
             ride_dist = float(rng.randint(16000, 26000))
             ride_load = float(rng.randint(28, 40))
             daily_load += ride_load
@@ -175,18 +205,27 @@ def generate_mock_dataset(
                     activity_date=cur_date,
                     type="Ride",
                     name="Endurance Road Ride",
-                    moving_time_sec=float(rng.randint(2400, 3900)),
+                    moving_time_sec=ride_dur,
                     distance_m=ride_dist,
                     calories=float(rng.randint(290, 430)),
                     avg_hr=float(rng.randint(130, 140)),
                     max_hr=float(rng.randint(154, 165)),
                     icu_training_load=ride_load,
+                    trimp=round(ride_load * 1.2, 1),
+                    hr_zone_sec=[
+                        int(ride_dur * 0.18),
+                        int(ride_dur * 0.58),
+                        int(ride_dur * 0.18),
+                        int(ride_dur * 0.06),
+                        0,
+                    ],
                 )
             )
 
         # 6. Metabolic HIIT finisher once a week (Thursday morning)
         if dow == 3:
             hiit_dt = datetime.combine(cur_date, dt_time(hour=7, minute=10))
+            hiit_dur = float(rng.randint(1400, 1800))
             hiit_load = float(rng.randint(22, 30))
             daily_load += hiit_load
             all_activities.append(
@@ -196,12 +235,20 @@ def generate_mock_dataset(
                     activity_date=cur_date,
                     type="HighIntensityIntervalTraining",
                     name="Metabolic HIIT Circuit",
-                    moving_time_sec=float(rng.randint(1400, 1800)),
+                    moving_time_sec=hiit_dur,
                     distance_m=None,
                     calories=float(rng.randint(210, 275)),
                     avg_hr=float(rng.randint(140, 149)),
                     max_hr=float(rng.randint(170, 179)),
                     icu_training_load=hiit_load,
+                    trimp=round(hiit_load * 1.3, 1),
+                    hr_zone_sec=[
+                        int(hiit_dur * 0.10),
+                        int(hiit_dur * 0.22),
+                        int(hiit_dur * 0.24),
+                        int(hiit_dur * 0.26),
+                        int(hiit_dur * 0.18),
+                    ],
                 )
             )
 

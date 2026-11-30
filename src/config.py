@@ -121,7 +121,7 @@ class Settings(BaseSettings):
     log_level: str = Field(default="INFO")
 
     @model_validator(mode="after")
-    def _validate_swim_bounds(self) -> "Settings":
+    def _validate_swim_bounds(self) -> Settings:
         if self.swim_min_lap_duration_sec >= self.swim_max_lap_duration_sec:
             raise ValueError(
                 "SWIM_MIN_LAP_DURATION_SEC must be strictly less than SWIM_MAX_LAP_DURATION_SEC"

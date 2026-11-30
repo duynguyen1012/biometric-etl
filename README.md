@@ -2,6 +2,7 @@
 
 [![CI Pipeline](https://github.com/duynguyen1012/biometric-etl/actions/workflows/ci.yml/badge.svg)](https://github.com/duynguyen1012/biometric-etl/actions/workflows/ci.yml)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 [![FastAPI](https://img.shields.io/badge/FastAPI-Multi--Sport%20Dashboard-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![FastMCP](https://img.shields.io/badge/MCP-5%20Tools%20%7C%202%20Resources%20%7C%202%20Prompts-6366F1)](https://modelcontextprotocol.io/)
 [![Docker](https://img.shields.io/badge/Docker-Multi--Stage-2496ED?logo=docker&logoColor=white)](./Dockerfile)
@@ -66,10 +67,10 @@ flowchart LR
 
 ## Key Platform Capabilities
 
-- **Holistic Readiness & Banister Impulse-Response Modeling:** Evaluates daily recovery status (`OPTIMAL`, `NORMAL`, `STRAINED`, `RED_FLAG`) combining autonomic RHR drift, sleep debt/quality, 42-day Chronic Training Load (`CTL`), 7-day Acute Training Load (`ATL`), Training Stress Balance (`TSB`), and Acute:Chronic Workload Ratio (`ACWR`).
-- **Universal Multi-Sport Attribution:** Aggregates session frequency, active days, duration, proportional load share (`%`), active calories, and average/peak HR across Strength/Gym, Badminton/Racket sports, Running, Cycling, HIIT, Indoor Cardio, and Walking.
-- **Interactive FastAPI Dashboard & Zero-Backend Static Exporter:** Single-page Light Theme UI (Tailwind CSS + Chart.js) featuring multi-sport load/HR intensity charts, modality share doughnuts, 30-day RHR/sleep baselines, 60-day Banister curves, and top session logs—exportable via `--export-demo-dashboard` to standalone HTML.
-- **Production CI/CD & Container Hardening:** Automated PII/secret leak guard (`ci.yml`), multi-stage non-root `Dockerfile` with `tzdata`, 3-service `docker-compose.yml` with healthchecks, and optional Discord/Telegram failure notifications.
+- **Holistic Readiness, Banister & Foster Load Modeling:** Evaluates daily recovery status (`OPTIMAL`, `NORMAL`, `STRAINED`, `RED_FLAG`) combining autonomic RHR drift, sleep debt/quality, 42-day `CTL`, 7-day `ATL`, `TSB`, `ACWR`, **Foster's Training Monotony & Weekly Strain**, and personalized next-day RHR lag correlations.
+- **5-Zone Cardiovascular Polarization & Multi-Sport Attribution:** Collapses 7-zone Friel wearable streams (`icu_hr_zone_times`) into canonical `Z1 Recovery → Z5 Anaerobic` distributions (`80/20` aerobic polarization) alongside proportional load share (`%`), calories, and average/peak HR across Strength/Gym, Badminton, Running, Cycling, HIIT, and Walking.
+- **Interactive FastAPI Dashboard & Zero-Backend Static Exporter:** Single-page Light Theme UI (Tailwind CSS + Chart.js) featuring sport filter chips, live data refresh, 5-zone HR stacked bars, multi-sport load/intensity charts, 30-day RHR/sleep baselines, and 60-day Banister curves—exportable via `--export-demo-dashboard` to standalone HTML.
+- **Zero-Downtime SQLite Auto-Migrations & CI Hardening:** Schema introspection (`PRAGMA table_info`) upgrades cached SQLite databases automatically in place; CI enforces PII/secret leak guards, `ruff` static linting, `pytest --cov` coverage reporting, and multi-stage non-root Docker builds.
 
 ---
 
@@ -162,6 +163,7 @@ biometric-etl/
 │   └── test_swim_debugger.py      # Auxiliary .FIT binary parser & split-pair merge unit tests
 ├── Dockerfile                     # Multi-stage python:3.11-slim + tzdata + non-root runtime user
 ├── docker-compose.yml             # Orchestrates etl, dashboard (:8000), and mcp-server (:8080)
+├── pyproject.toml                 # PEP 621 project metadata, CLI entrypoints, pytest & ruff config
 ├── .env.example                   # Placeholder configuration template
 ├── requirements.txt               # Cross-platform pinned dependencies
 └── LICENSE                        # MIT License

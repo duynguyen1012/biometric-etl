@@ -180,7 +180,7 @@ class SwimDebugger:
         # Huawei's FIT 'session.total_timer_time' often includes post-swim pause before saving;
         # prefer the exact sum of active length timer durations when available.
         active_laps_sum_sec = round(
-            sum(l.duration_sec for l in laps if l.is_active and l.distance_m > 0), 2
+            sum(lap.duration_sec for lap in laps if lap.is_active and lap.distance_m > 0), 2
         )
         effective_raw_timer = (
             active_laps_sum_sec if active_laps_sum_sec > 0 else session_timer_sec
@@ -557,7 +557,7 @@ class SwimDebugger:
         if phantom_laps:
             notes.append(
                 f"Phát hiện & loại bỏ {len(phantom_laps)} vòng bơi ảo "
-                f"(-{sum(l.distance_m for l in phantom_laps):.0f}m sai số cảm biến)."
+                f"(-{sum(lap.distance_m for lap in phantom_laps):.0f}m sai số cảm biến)."
             )
         elif active_laps:
             notes.append("Không phát hiện vòng bơi ảo; cảm biến đếm vòng ổn định.")
@@ -571,8 +571,8 @@ class SwimDebugger:
             ]
             pure_pace_note = ""
             if pure_laps:
-                p_dist = sum(l.distance_m for l in pure_laps)
-                p_time = sum(l.duration_sec for l in pure_laps)
+                p_dist = sum(lap.distance_m for lap in pure_laps)
+                p_time = sum(lap.duration_sec for lap in pure_laps)
                 if p_dist > 0:
                     pure_pace_note = (
                         f" (Pace bơi thuần không tính đứng nghỉ thành bể: "

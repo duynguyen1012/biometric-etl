@@ -102,7 +102,7 @@ class IntervalsClient:
         if self._owns_client:
             self._client.close()
 
-    def __enter__(self) -> "IntervalsClient":
+    def __enter__(self) -> IntervalsClient:
         return self
 
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
@@ -320,6 +320,29 @@ class IntervalsClient:
         )
         return records
 
+    @staticmethod
+    def normalize_hr_zone_times(raw_zones: Any) -> list[int]:
+        """Collapse Intervals.icu 5..7 zone seconds array into canonical 5 zones [Z1..Z5]."""
+        if not isinstance(raw_zones, list) or not raw_zones:
+            return []
+        cleaned: list[int] = []
+        for val in raw_zones:
+            try:
+                cleaned.append(max(0, int(round(float(val or 0)))))
+            except (TypeError, ValueError):
+                cleaned.append(0)
+        if sum(cleaned) <= 0:
+            return []
+        while len(cleaned) < 5:
+            cleaned.append(0)
+        return [
+            cleaned[0],
+            cleaned[1],
+            cleaned[2],
+            cleaned[3],
+            sum(cleaned[4:]),
+        ]
+
     def parse_activity_record(self, act: dict[str, Any]) -> ActivityRecord | None:
         """Convert a raw Intervals.icu activity JSON object into an ActivityRecord."""
         raw_id = act.get("id")
@@ -341,6 +364,8 @@ class IntervalsClient:
         avg_hr = self._positive_float(act.get("average_heartrate"))
         max_hr = self._positive_float(act.get("max_heartrate"))
         load = self._nullable_float(act.get("icu_training_load"), non_negative=True)
+        trimp = self._positive_float(act.get("trimp"))
+        hr_zone_sec = self.normalize_hr_zone_times(act.get("icu_hr_zone_times"))
 
         return ActivityRecord(
             activity_id=str(raw_id),
@@ -354,6 +379,8 @@ class IntervalsClient:
             avg_hr=avg_hr,
             max_hr=max_hr,
             icu_training_load=load,
+            trimp=trimp,
+            hr_zone_sec=hr_zone_sec,
         )
 
     def fetch_all_activities(

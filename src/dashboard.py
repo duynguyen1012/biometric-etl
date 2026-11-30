@@ -19,7 +19,7 @@ import uvicorn
 
 from src.biometric_analyzer import BiometricAnalyzer, current_date_vn
 from src.config import Settings, get_settings
-from src.models import RecoveryStatus, WeeklySnapshot
+from src.models import ActivityRecord, RecoveryStatus, WeeklySnapshot
 from src.storage import BiometricStorage
 from src.swim_debugger import SwimDebugger
 
@@ -69,6 +69,7 @@ class DashboardPayload(BaseModel):
     sleep_hours_baseline_30d: float | None = None
     wellness_30d_series: list[WellnessTrendPoint] = Field(default_factory=list)
     banister_60d_series: list[WellnessTrendPoint] = Field(default_factory=list)
+    recent_workouts: list[ActivityRecord] = Field(default_factory=list)
     swim_audit_series: list[SwimAuditPoint] = Field(default_factory=list)
 
 
@@ -229,6 +230,17 @@ def build_dashboard_payload(
             )
         )
 
+    swim_map = {s.activity_id: s.true_distance_m for s in swims_all}
+    recent_acts_30d = [
+        (
+            a.model_copy(update={"distance_m": swim_map[a.activity_id]})
+            if a.activity_id in swim_map
+            else a
+        )
+        for a in sorted(acts_all, key=lambda x: x.start_date_local, reverse=True)
+        if a.activity_date >= start_30d
+    ][:30]
+
     return DashboardPayload(
         is_demo=is_demo,
         status_summary_en=_build_english_status_summary(snapshot),
@@ -239,11 +251,12 @@ def build_dashboard_payload(
         sleep_hours_baseline_30d=sleep_h_base,
         wellness_30d_series=wellness_30d,
         banister_60d_series=banister_series,
+        recent_workouts=recent_acts_30d,
         swim_audit_series=swim_points,
     )
 
 
-DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
+DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
@@ -278,6 +291,9 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
       </div>
 
       <div class="flex items-center gap-2">
+        <button id="btn-refresh" onclick="refreshLiveData()" class="hidden px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 shadow-sm transition">
+          ↻ Refresh
+        </button>
         <div class="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-xs font-medium">
           <button id="btn-wow" onclick="setPeriodMode('wow')" class="px-3 py-1.5 rounded-md bg-white text-slate-900 shadow-sm transition">Weekly (WoW)</button>
           <button id="btn-mom" onclick="setPeriodMode('mom')" class="px-3 py-1.5 rounded-md text-slate-600 hover:text-slate-900 transition">Monthly (MoM)</button>
@@ -389,6 +405,29 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
       </div>
     </section>
 
+    <!-- 2B. 5-Zone Cardiovascular Polarization & Physiological Insights -->
+    <section class="card p-6 space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 id="hrz-title" class="text-base font-bold text-slate-900">5-Zone Cardiovascular Polarization & Recovery Lag Insights</h2>
+          <p id="hrz-subtitle" class="text-xs text-slate-500">Time-in-zone distribution across Z1 Recovery → Z5 Anaerobic alongside Foster's Monotony & Strain</p>
+        </div>
+        <div class="flex flex-wrap gap-2 text-xs">
+          <span id="pill-monotony" class="px-3 py-1 rounded-full bg-slate-100 text-slate-700 font-semibold border border-slate-200">Monotony: —</span>
+          <span id="pill-strain" class="px-3 py-1 rounded-full bg-indigo-50 text-indigo-700 font-semibold border border-indigo-200">Weekly Strain: —</span>
+          <span id="pill-polarization" class="px-3 py-1 rounded-full bg-emerald-50 text-emerald-700 font-semibold border border-emerald-200">—</span>
+        </div>
+      </div>
+
+      <!-- Proportional 5-Zone Stacked Progress Bar -->
+      <div>
+        <div id="hrz-bar" class="w-full h-4 rounded-full overflow-hidden flex bg-slate-100"></div>
+        <div id="hrz-legend" class="grid grid-cols-2 sm:grid-cols-5 gap-2 mt-3 text-xs"></div>
+      </div>
+
+      <div id="corr-banner" class="rounded-xl bg-slate-50 border border-slate-200/80 px-4 py-2.5 text-xs text-slate-600"></div>
+    </section>
+
     <!-- 3. Wellness 30d Trend & Banister 60d Impulse-Response Curve -->
     <section class="grid grid-cols-1 lg:grid-cols-12 gap-6">
       <div class="card p-6 lg:col-span-6">
@@ -433,7 +472,10 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
       </div>
 
       <div class="card p-6 lg:col-span-5 overflow-x-auto">
-        <h3 class="text-sm font-bold text-slate-900 mb-3">Top Highlighted Workouts (Last 7 Days)</h3>
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <h3 class="text-sm font-bold text-slate-900">Top Highlighted Workouts</h3>
+          <div id="sport-filter-bar" class="flex flex-wrap gap-1"></div>
+        </div>
         <table class="w-full text-xs text-left border-collapse">
           <thead>
             <tr class="border-b border-slate-200 text-slate-400 uppercase">
@@ -499,6 +541,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     window.__EMBEDDED_DASHBOARD_DATA__ = __EMBEDDED_JSON_PLACEHOLDER__;
     let dashboardData = null;
     let periodMode = 'wow';
+    let selectedSportFilter = 'ALL';
     let charts = {};
 
     const STATUS_STYLES = {
@@ -727,6 +770,51 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
         }
       });
 
+      // 2B. 5-Zone Cardiovascular Polarization & Foster Monotony / Recovery Lag
+      const hz = isWow ? snap.hr_zones_7d : snap.hr_zones_curr_month;
+      document.getElementById('hrz-title').textContent = isWow
+        ? '5-Zone Cardiovascular Polarization & Recovery Lag Insights (7d)'
+        : `5-Zone Cardiovascular Polarization & Recovery Lag Insights (${currMonthLbl})`;
+      document.getElementById('pill-monotony').textContent =
+        `Monotony: ${tl.weekly_monotony !== null && tl.weekly_monotony !== undefined ? tl.weekly_monotony.toFixed(2) : '—'}`;
+      document.getElementById('pill-strain').textContent =
+        `Weekly Strain: ${tl.weekly_strain !== null && tl.weekly_strain !== undefined ? Math.round(tl.weekly_strain) : '—'}`;
+      document.getElementById('pill-polarization').textContent =
+        hz && hz.total_tracked_min > 0
+          ? `Z1–Z2 Base: ${hz.low_aerobic_pct.toFixed(0)}% • Z5: ${hz.high_anaerobic_pct.toFixed(0)}%`
+          : 'HR Zones: —';
+
+      const zoneDefs = [
+        { key: 'Z1 Recovery', mins: hz?.z1_min || 0, color: '#94a3b8' },
+        { key: 'Z2 Aerobic', mins: hz?.z2_min || 0, color: '#0ea5e9' },
+        { key: 'Z3 Tempo', mins: hz?.z3_min || 0, color: '#10b981' },
+        { key: 'Z4 Threshold', mins: hz?.z4_min || 0, color: '#f59e0b' },
+        { key: 'Z5 Anaerobic', mins: hz?.z5_min || 0, color: '#e11d48' }
+      ];
+      const totZ = Math.max(hz?.total_tracked_min || 0, 0.1);
+      document.getElementById('hrz-bar').innerHTML = (hz && hz.total_tracked_min > 0)
+        ? zoneDefs.map(z => {
+            const pct = Math.max(0, (z.mins / totZ) * 100);
+            return pct > 0 ? `<div style="width:${pct.toFixed(2)}%;background:${z.color}" title="${z.key}: ${z.mins.toFixed(0)}m (${pct.toFixed(1)}%)"></div>` : '';
+          }).join('')
+        : `<div class="w-full bg-slate-200"></div>`;
+
+      document.getElementById('hrz-legend').innerHTML = zoneDefs.map(z => {
+        const pct = (hz && hz.total_tracked_min > 0) ? ((z.mins / totZ) * 100).toFixed(0) : '0';
+        return `
+          <div class="flex items-center gap-2 rounded-lg border border-slate-100 bg-slate-50/70 px-2.5 py-1.5">
+            <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${z.color}"></span>
+            <div class="truncate">
+              <div class="font-semibold text-slate-700 truncate">${z.key}</div>
+              <div class="text-[11px] text-slate-500">${Math.round(z.mins)}m (${pct}%)</div>
+            </div>
+          </div>`;
+      }).join('');
+
+      const corr = snap.recovery_correlation;
+      document.getElementById('corr-banner').innerHTML =
+        `<span class="font-semibold text-slate-800">Physiology & Recovery Lag:</span> ${hz?.polarization_note_en || ''} ${corr?.insight_en ? '• ' + corr.insight_en : ''}`;
+
       // 3. Wellness 30d Trend Chart
       destroyChart('wellness');
       const w30 = data.wellness_30d_series || [];
@@ -837,12 +925,31 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
         </tr>
       `}).join('');
 
-      const hlRows = snap.highlighted_activities_7d || [];
+      const sourceWorkouts = (data.recent_workouts && data.recent_workouts.length > 0)
+        ? data.recent_workouts
+        : (snap.highlighted_activities_7d || []);
+      const sportLabels = ['ALL', ...Array.from(new Set(sourceWorkouts.map(a => formatSportNameEn(a.type))))];
+      if (!sportLabels.includes(selectedSportFilter)) selectedSportFilter = 'ALL';
+
+      document.getElementById('sport-filter-bar').innerHTML = sportLabels.map(lbl => {
+        const active = lbl === selectedSportFilter;
+        const shortLbl = lbl === 'ALL' ? 'All' : lbl.replace(/^[^\w]+/, '').trim().split(' ')[0];
+        const cls = active
+          ? 'px-2 py-0.5 rounded-md text-[11px] font-semibold bg-sky-600 text-white shadow-sm'
+          : 'px-2 py-0.5 rounded-md text-[11px] font-medium bg-slate-100 text-slate-600 hover:bg-slate-200';
+        return `<button onclick="setSportFilter(${JSON.stringify(lbl)})" class="${cls}">${shortLbl}</button>`;
+      }).join('');
+
+      const filteredWorkouts = (selectedSportFilter === 'ALL'
+        ? (snap.highlighted_activities_7d && snap.highlighted_activities_7d.length > 0 ? snap.highlighted_activities_7d : sourceWorkouts)
+        : sourceWorkouts.filter(a => formatSportNameEn(a.type) === selectedSportFilter)
+      ).slice(0, 8);
+
       const hlBody = document.getElementById('highlight-table-body');
-      if (hlRows.length === 0) {
-        hlBody.innerHTML = `<tr><td colspan="5" class="py-4 text-center text-slate-400">No workouts recorded in the current 7-day window.</td></tr>`;
+      if (filteredWorkouts.length === 0) {
+        hlBody.innerHTML = `<tr><td colspan="5" class="py-4 text-center text-slate-400">No workouts recorded for this filter.</td></tr>`;
       } else {
-        hlBody.innerHTML = hlRows.map(a => {
+        hlBody.innerHTML = filteredWorkouts.map(a => {
           const dtShort = String(a.start_date_local || a.activity_date).slice(5, 16).replace('T', ' ');
           const durStr = fmtHoursMins((a.moving_time_sec || 0) / 60);
           const hrStr = a.avg_hr ? `${Math.round(a.avg_hr)}${a.max_hr ? '/' + Math.round(a.max_hr) : ''}` : '—';
@@ -931,12 +1038,32 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
       }
     }
 
+    function setSportFilter(filterName) {
+      selectedSportFilter = filterName;
+      if (dashboardData) renderAll(dashboardData);
+    }
+
+    async function refreshLiveData() {
+      const btn = document.getElementById('btn-refresh');
+      btn.textContent = '↻ Refreshing...';
+      btn.disabled = true;
+      try {
+        const resp = await fetch('/api/dashboard?ts=' + Date.now());
+        dashboardData = await resp.json();
+        renderAll(dashboardData);
+      } finally {
+        btn.textContent = '↻ Refresh';
+        btn.disabled = false;
+      }
+    }
+
     async function boot() {
       if (window.__EMBEDDED_DASHBOARD_DATA__) {
         dashboardData = window.__EMBEDDED_DASHBOARD_DATA__;
         renderAll(dashboardData);
         return;
       }
+      document.getElementById('btn-refresh').classList.remove('hidden');
       const resp = await fetch('/api/dashboard');
       dashboardData = await resp.json();
       renderAll(dashboardData);

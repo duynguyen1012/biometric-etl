@@ -187,6 +187,13 @@ def render_markdown_report(snapshot: WeeklySnapshot) -> str:
             f"Form `TSB = {_fmt_signed(tl.latest_tsb, 1)}` | "
             f"Tỷ lệ `ACWR = {_fmt_num(tl.latest_acwr, 2)}`"
         )
+    if tl.weekly_monotony is not None or tl.weekly_strain is not None:
+        lines.append(
+            f"- **Chỉ số Đơn điệu & Sức ép Tuần (Foster):** "
+            f"Monotony = `{_fmt_num(tl.weekly_monotony, 2)}` | "
+            f"Weekly Strain = `{_fmt_num(tl.weekly_strain, 0)}` | "
+            f"Chuỗi ngày tải cao liên tiếp: `{tl.max_consecutive_hard_days} ngày`"
+        )
     extra_phys: list[str] = []
     if tl.latest_vo2max is not None:
         extra_phys.append(f"VO2Max ước tính: `{tl.latest_vo2max:.1f} ml/kg/phút`")
@@ -197,6 +204,11 @@ def render_markdown_report(snapshot: WeeklySnapshot) -> str:
         extra_phys.append(f"Bước chân TB 7d: `{steps_comp.avg_7d:,.0f} bước/ngày`")
     if extra_phys:
         lines.append(f"- **Chỉ số thể chất & vận động nền:** {' | '.join(extra_phys)}")
+
+    if snapshot.recovery_correlation.sample_pairs > 0:
+        lines.append(
+            f"- **Phản ứng sinh học cá nhân hóa:** {snapshot.recovery_correlation.insight_vi}"
+        )
 
     lines.append(f"- **Nhận định tổng hợp:** {snapshot.status_summary_vi}")
     lines.append("")
@@ -289,6 +301,14 @@ def render_markdown_report(snapshot: WeeklySnapshot) -> str:
         f"| **Tổng Calo tập luyện:** `{ms_w.calories_curr:,.0f} kcal` (`{_fmt_signed(ms_w.calories_delta_pct, 1, '%')}` WoW) "
         f"| **Tổng tải ICU Load:** `{ms_w.load_curr:.0f}` (`{_fmt_signed(ms_w.load_delta_pct, 1, '%')}` WoW)"
     )
+    hz7 = snapshot.hr_zones_7d
+    if hz7.total_tracked_min > 0:
+        lines.append(
+            f"- **Phân vùng Nhịp tim 5-Zones (7d):** "
+            f"Z1 `{hz7.z1_min:.0f}p` • Z2 `{hz7.z2_min:.0f}p` (Aerobic nền `{hz7.low_aerobic_pct:.0f}%`) | "
+            f"Z3 `{hz7.z3_min:.0f}p` • Z4 `{hz7.z4_min:.0f}p` (`{hz7.moderate_tempo_pct:.0f}%`) | "
+            f"Z5 `{hz7.z5_min:.0f}p` (`{hz7.high_anaerobic_pct:.0f}%`) → _{hz7.polarization_note_vi}_"
+        )
     lines.append("")
     lines.extend(_render_multisport_table(ms_w, "7d", "Trước"))
     lines.append("")

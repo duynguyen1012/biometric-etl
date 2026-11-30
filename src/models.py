@@ -144,6 +144,11 @@ class ActivityRecord(BaseModel):
     avg_hr: float | None = Field(default=None, ge=0.0)
     max_hr: float | None = Field(default=None, ge=0.0)
     icu_training_load: float | None = Field(default=None, ge=0.0)
+    trimp: float | None = Field(default=None, ge=0.0)
+    hr_zone_sec: list[int] = Field(
+        default_factory=list,
+        description="5-zone HR duration in seconds [Z1, Z2, Z3, Z4, Z5]",
+    )
 
     @property
     def sport_group(self) -> str:
@@ -302,8 +307,39 @@ class MultiSportPeriodComparison(BaseModel):
     by_sport: list[SportGroupComparison] = Field(default_factory=list)
 
 
+class HRZoneDistribution(BaseModel):
+    """Aggregated 5-zone cardiovascular distribution & 80/20 polarization breakdown."""
+
+    z1_min: float = 0.0
+    z2_min: float = 0.0
+    z3_min: float = 0.0
+    z4_min: float = 0.0
+    z5_min: float = 0.0
+    total_tracked_min: float = 0.0
+    low_aerobic_pct: float = 0.0
+    moderate_tempo_pct: float = 0.0
+    high_anaerobic_pct: float = 0.0
+    polarization_status: str = "NO_ZONE_DATA"
+    polarization_note_vi: str = "Chưa có dữ liệu phân vùng nhịp tim Z1–Z5."
+    polarization_note_en: str = "No 5-zone heart rate telemetry recorded in this window."
+
+
+class RecoveryCorrelationSummary(BaseModel):
+    """Personalized lag impact of training load & evening workouts on next-day RHR & Sleep."""
+
+    sample_pairs: int = 0
+    avg_next_rhr_after_hard_day: float | None = None
+    avg_next_rhr_after_easy_day: float | None = None
+    hard_day_rhr_delta_bpm: float | None = None
+    late_workouts_count_30d: int = 0
+    avg_sleep_score_after_late_workout: float | None = None
+    avg_sleep_score_baseline: float | None = None
+    insight_vi: str = "Chưa đủ cặp ngày liên tiếp để ước lượng phản ứng phục hồi cá nhân."
+    insight_en: str = "Insufficient paired historical days to estimate personal recovery lag."
+
+
 class TrainingLoadSnapshot(BaseModel):
-    """Latest Banister impulse-response training load snapshot (CTL / ATL / TSB)."""
+    """Latest Banister impulse-response & Foster monotony/strain snapshot."""
 
     latest_ctl: float | None = None
     latest_atl: float | None = None
@@ -312,6 +348,9 @@ class TrainingLoadSnapshot(BaseModel):
     latest_ramp_rate: float | None = None
     latest_vo2max: float | None = None
     latest_weight_kg: float | None = None
+    weekly_monotony: float | None = None
+    weekly_strain: float | None = None
+    max_consecutive_hard_days: int = 0
 
 
 class SwimPeriodSummary(BaseModel):
@@ -359,6 +398,11 @@ class WeeklySnapshot(BaseModel):
     status_summary_vi: str
 
     training_load: TrainingLoadSnapshot = Field(default_factory=TrainingLoadSnapshot)
+    hr_zones_7d: HRZoneDistribution = Field(default_factory=HRZoneDistribution)
+    hr_zones_curr_month: HRZoneDistribution = Field(default_factory=HRZoneDistribution)
+    recovery_correlation: RecoveryCorrelationSummary = Field(
+        default_factory=RecoveryCorrelationSummary
+    )
     unavailable_metrics: list[str] = Field(default_factory=list)
 
     # Biometric comparisons (WoW + 30d Baseline, and MoM)

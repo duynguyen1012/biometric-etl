@@ -1,0 +1,48 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "biometric-etl"
+version = "3.1.0"
+description = "Automated Python ETL pipeline for holistic biometrics & multi-sport telemetry, rolling WoW/MoM analytics, FastMCP server & interactive dashboard."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { file = "LICENSE" }
+authors = [
+  { name = "Nguyen Duc Duy" }
+]
+keywords = [
+  "biometrics",
+  "etl-pipeline",
+  "data-engineering",
+  "multi-sport",
+  "mcp-server",
+  "fastapi",
+  "sqlite",
+  "health-analytics",
+]
+
+[project.scripts]
+biometric-etl = "src.main:main"
+biometric-dashboard = "src.dashboard:main"
+biometric-mcp = "src.mcp_server:main"
+
+[tool.setuptools.packages.find]
+include = ["src*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 110
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "UP"]
+ignore = ["E501"]
+
+[tool.coverage.run]
+source = ["src"]
+omit = ["src/__init__.py"]

@@ -6,9 +6,9 @@ import json
 import logging
 import sqlite3
 from contextlib import contextmanager
-from datetime import date, datetime, timezone
+from datetime import date, datetime, UTC
 from pathlib import Path
-from typing import Iterator
+from collections.abc import Iterator
 
 from src.models import ActivityRecord, CleanedSwimSession, Wellness, classify_sport_group
 
@@ -73,6 +73,8 @@ class BiometricStorage:
                     avg_hr REAL,
                     max_hr REAL,
                     icu_training_load REAL,
+                    trimp REAL,
+                    hr_zones_json TEXT,
                     updated_at TEXT NOT NULL
                 );
 
@@ -151,6 +153,14 @@ class BiometricStorage:
                 "swim_sessions",
                 {"primary_stroke": "TEXT NOT NULL DEFAULT 'unknown'"},
             )
+            self._ensure_columns(
+                conn,
+                "activities_all",
+                {
+                    "trimp": "REAL",
+                    "hr_zones_json": "TEXT",
+                },
+            )
 
     @staticmethod
     def _ensure_columns(
@@ -168,7 +178,7 @@ class BiometricStorage:
         """Insert or update daily wellness records idempotently by date."""
         if not records:
             return 0
-        now_iso = datetime.now(timezone.utc).isoformat()
+        now_iso = datetime.now(UTC).isoformat()
         rows = [
             (
                 rec.date.isoformat(),
@@ -228,7 +238,7 @@ class BiometricStorage:
         """Insert or update all multi-sport activities idempotently in `activities_all`."""
         if not activities:
             return 0
-        now_iso = datetime.now(timezone.utc).isoformat()
+        now_iso = datetime.now(UTC).isoformat()
         rows = [
             (
                 act.activity_id,
@@ -242,6 +252,8 @@ class BiometricStorage:
                 act.avg_hr,
                 act.max_hr,
                 act.icu_training_load,
+                act.trimp,
+                json.dumps(act.hr_zone_sec) if act.hr_zone_sec else None,
                 now_iso,
             )
             for act in activities
@@ -252,9 +264,9 @@ class BiometricStorage:
                 INSERT INTO activities_all (
                     activity_id, start_date_local, activity_date, type, name,
                     moving_time_sec, distance_m, calories, avg_hr, max_hr,
-                    icu_training_load, updated_at
+                    icu_training_load, trimp, hr_zones_json, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(activity_id) DO UPDATE SET
                     start_date_local = excluded.start_date_local,
                     activity_date = excluded.activity_date,
@@ -266,6 +278,8 @@ class BiometricStorage:
                     avg_hr = excluded.avg_hr,
                     max_hr = excluded.max_hr,
                     icu_training_load = excluded.icu_training_load,
+                    trimp = COALESCE(excluded.trimp, activities_all.trimp),
+                    hr_zones_json = COALESCE(excluded.hr_zones_json, activities_all.hr_zones_json),
                     updated_at = excluded.updated_at;
                 """,
                 rows,
@@ -277,7 +291,7 @@ class BiometricStorage:
         """Insert or update cleaned swim sessions and their 25m laps idempotently."""
         if not sessions:
             return 0
-        now_iso = datetime.now(timezone.utc).isoformat()
+        now_iso = datetime.now(UTC).isoformat()
         with self._connect() as conn:
             for session in sessions:
                 session_json = session.model_dump_json()
@@ -420,6 +434,21 @@ class BiometricStorage:
             )
             return [Wellness(**dict(row)) for row in cursor.fetchall()]
 
+    @staticmethod
+    def _row_to_activity(row: sqlite3.Row) -> ActivityRecord:
+        data = dict(row)
+        raw_zones = data.pop("hr_zones_json", None)
+        zones: list[int] = []
+        if raw_zones:
+            try:
+                parsed = json.loads(raw_zones)
+                if isinstance(parsed, list):
+                    zones = [int(x) for x in parsed]
+            except (ValueError, TypeError):
+                zones = []
+        data["hr_zone_sec"] = zones
+        return ActivityRecord(**data)
+
     def get_activities_range(
         self, start_date: date, end_date: date
     ) -> list[ActivityRecord]:
@@ -429,14 +458,14 @@ class BiometricStorage:
                 """
                 SELECT activity_id, start_date_local, activity_date, type, name,
                        moving_time_sec, distance_m, calories, avg_hr, max_hr,
-                       icu_training_load
+                       icu_training_load, trimp, hr_zones_json
                 FROM activities_all
                 WHERE activity_date >= ? AND activity_date <= ?
                 ORDER BY start_date_local ASC;
                 """,
                 (start_date.isoformat(), end_date.isoformat()),
             )
-            return [ActivityRecord(**dict(row)) for row in cursor.fetchall()]
+            return [self._row_to_activity(row) for row in cursor.fetchall()]
 
     def get_recent_activities(
         self,
@@ -464,14 +493,14 @@ class BiometricStorage:
                 f"""
                 SELECT activity_id, start_date_local, activity_date, type, name,
                        moving_time_sec, distance_m, calories, avg_hr, max_hr,
-                       icu_training_load
+                       icu_training_load, trimp, hr_zones_json
                 FROM activities_all
                 {where_sql}
                 ORDER BY start_date_local DESC;
                 """,
                 tuple(params),
             )
-            records = [ActivityRecord(**dict(row)) for row in cursor.fetchall()]
+            records = [self._row_to_activity(row) for row in cursor.fetchall()]
 
         if sport_type and sport_type.strip():
             needle = sport_type.strip().lower()
