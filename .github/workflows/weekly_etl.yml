@@ -90,6 +90,33 @@ jobs:
           fi
           python -m src.main "${ARGS[@]}"
 
+      - name: Publish Privacy-Safe Operational Summary
+        if: success()
+        env:
+          TZ: Asia/Ho_Chi_Minh
+          INPUT_DAYS: ${{ inputs.days }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          DAYS_USED="${INPUT_DAYS:-70}"
+          GDRIVE_MODE="Synced (files.update)"
+          if [ "$INPUT_DRY_RUN" = "true" ]; then
+            GDRIVE_MODE="Skipped (--dry-run)"
+          fi
+          RUN_TS="$(date '+%Y-%m-%d %H:%M:%S %Z')"
+          {
+            echo "### ✅ Weekly Biometric & Multi-Sport ETL — Operational Summary"
+            echo ""
+            echo "| Check | Status |"
+            echo "| :--- | :--- |"
+            echo "| **Trigger Event** | \`${EVENT_NAME}\` |"
+            echo "| **Completed At (VN)** | \`${RUN_TS}\` |"
+            echo "| **Ingestion Window** | \`${DAYS_USED} days\` |"
+            echo "| **SQLite WAL Integrity** | \`Verified & Truncated\` |"
+            echo "| **Google Drive Delivery** | \`${GDRIVE_MODE}\` |"
+            echo "| **Public Log Privacy** | \`Active (Personal metrics suppressed)\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Send Failure Alert Webhook (Discord / Telegram)
         if: failure()
         continue-on-error: true

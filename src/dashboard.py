@@ -297,13 +297,16 @@ DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
         </div>
       </div>
 
-      <div class="flex items-center gap-2">
-        <button id="btn-refresh" onclick="refreshLiveData()" class="hidden px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 shadow-sm transition">
+      <div class="flex flex-wrap items-center gap-2">
+        <button id="btn-export-csv" type="button" onclick="exportWorkoutsCsv()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 shadow-sm transition" title="Download filtered workouts &amp; modality KPIs as Excel-ready UTF-8 CSV">
+          ⬇ Export CSV
+        </button>
+        <button id="btn-refresh" type="button" onclick="refreshLiveData()" class="hidden px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 shadow-sm transition">
           ↻ Refresh
         </button>
-        <div class="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-xs font-medium">
-          <button id="btn-wow" onclick="setPeriodMode('wow')" class="px-3 py-1.5 rounded-md bg-white text-slate-900 shadow-sm transition">Weekly (WoW)</button>
-          <button id="btn-mom" onclick="setPeriodMode('mom')" class="px-3 py-1.5 rounded-md text-slate-600 hover:text-slate-900 transition">Monthly (MoM)</button>
+        <div class="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-xs font-medium" role="group" aria-label="Comparison horizon">
+          <button id="btn-wow" type="button" aria-pressed="true" onclick="setPeriodMode('wow')" class="px-3 py-1.5 rounded-md bg-white text-slate-900 shadow-sm transition">Weekly (WoW)</button>
+          <button id="btn-mom" type="button" aria-pressed="false" onclick="setPeriodMode('mom')" class="px-3 py-1.5 rounded-md text-slate-600 hover:text-slate-900 transition">Monthly (MoM)</button>
         </div>
       </div>
     </div>
@@ -617,9 +620,13 @@ DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
       if (mode === 'wow') {
         btnWow.className = 'px-3 py-1.5 rounded-md bg-white text-slate-900 shadow-sm transition';
         btnMom.className = 'px-3 py-1.5 rounded-md text-slate-600 hover:text-slate-900 transition';
+        btnWow.setAttribute('aria-pressed', 'true');
+        btnMom.setAttribute('aria-pressed', 'false');
       } else {
         btnMom.className = 'px-3 py-1.5 rounded-md bg-white text-slate-900 shadow-sm transition';
         btnWow.className = 'px-3 py-1.5 rounded-md text-slate-600 hover:text-slate-900 transition';
+        btnMom.setAttribute('aria-pressed', 'true');
+        btnWow.setAttribute('aria-pressed', 'false');
       }
       if (dashboardData) renderAll(dashboardData);
     }
@@ -1069,6 +1076,55 @@ DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
     function setSportFilter(filterName) {
       selectedSportFilter = filterName;
       if (dashboardData) renderAll(dashboardData);
+    }
+
+    function csvCell(val, isNumeric = false) {
+      if (val === null || val === undefined) return '';
+      if (isNumeric) return String(val);
+      let s = String(val);
+      if (/^[=+\-@\t\r]/.test(s)) {
+        s = "'" + s;
+      }
+      return '"' + s.replace(/"/g, '""') + '"';
+    }
+
+    function exportWorkoutsCsv() {
+      if (!dashboardData || !dashboardData.snapshot) return;
+      const snap = dashboardData.snapshot;
+      const source = (dashboardData.recent_workouts && dashboardData.recent_workouts.length > 0)
+        ? dashboardData.recent_workouts
+        : (snap.highlighted_activities_7d || []);
+      const rows = selectedSportFilter === 'ALL'
+        ? source
+        : source.filter(a => formatSportNameEn(a.type) === selectedSportFilter);
+
+      const header = ['Date', 'Start_Time_Local', 'Sport_Modality', 'Session_Name', 'Duration_Min', 'Distance_Km', 'Calories_Kcal', 'Avg_HR_Bpm', 'Max_HR_Bpm', 'ICU_Training_Load'];
+      const lines = [header.join(',')];
+      for (const a of rows) {
+        const durMin = ((a.moving_time_sec || 0) / 60).toFixed(1);
+        const distKm = a.distance_m ? (a.distance_m / 1000).toFixed(2) : '';
+        lines.push([
+          csvCell(a.activity_date),
+          csvCell(String(a.start_date_local || '').replace('T', ' ').slice(0, 19)),
+          csvCell(formatSportNameEn(a.type)),
+          csvCell(a.name),
+          csvCell(durMin, true),
+          csvCell(distKm, true),
+          csvCell(a.calories ?? '', true),
+          csvCell(a.avg_hr ?? '', true),
+          csvCell(a.max_hr ?? '', true),
+          csvCell(a.icu_training_load ?? '', true)
+        ].join(','));
+      }
+      const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `biometric_workouts_${snap.as_of_date}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
     }
 
     async function refreshLiveData() {

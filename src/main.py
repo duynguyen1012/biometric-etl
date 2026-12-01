@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
 import random
@@ -590,7 +591,45 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         metavar="HTML_PATH",
         help="Sinh file HTML Dashboard tĩnh độc lập chứa sẵn dữ liệu giả lập ẩn danh 70 ngày (ví dụ: docs/index.html cho GitHub Pages).",
     )
+    parser.add_argument(
+        "--check-health",
+        action="store_true",
+        help="Chạy kiểm tra chẩn đoán nhanh trạng thái SQLite WAL, cấu hình biến môi trường (ẩn secret) và thoát.",
+    )
     return parser.parse_args(argv)
+
+
+def run_health_check(settings: Settings, db_path_override: Path | None = None) -> dict[str, object]:
+    """Run non-destructive operational & SQLite integrity diagnostics (zero personal metrics exposed)."""
+    target_db = db_path_override or settings.sqlite_db_path
+    storage = BiometricStorage(target_db)
+    db_ok = storage.verify_or_recover_db()
+    counts = storage.get_table_counts()
+    latest_dt = storage.get_latest_recorded_date()
+    today_vn = current_date_vn()
+    has_gdrive_creds = bool(
+        settings.gdrive_folder_id.strip()
+        and (
+            settings.gdrive_service_account_json.get_secret_value().strip()
+            or (
+                settings.gdrive_service_account_file is not None
+                and settings.gdrive_service_account_file.expanduser().is_file()
+            )
+        )
+    )
+    report: dict[str, object] = {
+        "status": "ok" if db_ok else "recovered",
+        "timezone": "Asia/Ho_Chi_Minh",
+        "current_date_vn": today_vn.isoformat(),
+        "latest_recorded_date": latest_dt.isoformat() if latest_dt else None,
+        "staleness_days": max(0, (today_vn - latest_dt).days) if latest_dt else None,
+        "sqlite_integrity": "ok" if db_ok else "recovered",
+        "table_counts": counts,
+        "intervals_credentials_configured": settings.has_intervals_credentials(),
+        "gdrive_credentials_configured": has_gdrive_creds,
+        "mock_mode": settings.biometric_mock_mode,
+    }
+    return report
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -601,6 +640,11 @@ def main(argv: list[str] | None = None) -> int:
 
     settings = get_settings()
     configure_logging(settings.log_level)
+
+    if args.check_health:
+        diag = run_health_check(settings=settings, db_path_override=args.db_path)
+        sys.stdout.write(json.dumps(diag, indent=2) + "\n")
+        return 0
 
     parsed_date = date.fromisoformat(args.as_of_date) if args.as_of_date else None
 

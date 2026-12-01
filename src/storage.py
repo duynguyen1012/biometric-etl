@@ -651,6 +651,14 @@ class BiometricStorage:
                 for row in cursor.fetchall()
             }
 
+    def get_table_counts(self) -> dict[str, int]:
+        """Return row counts across all 4 warehouse tables for health & observability audits."""
+        with self._connect(readonly=True) as conn:
+            return {
+                table: int(conn.execute(f"SELECT COUNT(*) FROM {table};").fetchone()[0])
+                for table in ("wellness_daily", "activities_all", "swim_sessions", "swim_laps")
+            }
+
     def sync_cached_swim_metadata(self, activities: list[ActivityRecord]) -> int:
         """Propagate recalculated training_load, HR, or renamed titles onto cached `swim_sessions`."""
         if not activities:

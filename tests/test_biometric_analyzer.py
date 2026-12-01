@@ -652,3 +652,81 @@ def test_drive_exporter_transient_retry_and_markdown_pipe_escaping(tmp_path: Pat
     exporter = GoogleDriveExporter(settings, drive_service=mock_drive, sleep_fn=lambda _: None)
     uploaded = exporter.publish_snapshot_files(md_path, json_path)
     assert uploaded == {"markdown_file_id": "md_file_1", "json_file_id": "json_file_1"}
+
+
+def test_monotony_streak_consistency_hrv_spo2_and_gdrive_quota_guard(tmp_path: Path) -> None:
+    """Verify hard-day streak prevents OPTIMAL status, optional HRV/SpO2 flags, and Drive 403 quota message."""
+    import base64
+    import json
+    import httplib2
+    from googleapiclient.errors import HttpError
+    from src.drive_exporter import _load_service_account_info
+
+    analyzer = BiometricAnalyzer()
+    as_of = date(2026, 11, 29)
+    wellness = _make_huawei_wellness_series(
+        as_of,
+        days=35,
+        baseline_rhr=50.0,
+        recent_rhr=48.0,
+        recent_sleep_min=460.0,
+        recent_sleep_score=86.0,
+        ctl=20.0,
+        atl=20.0,
+    )
+    # 6 consecutive hard days (load=35 each) -> must trigger CONSECUTIVE_HARD_DAYS_STREAK & STRAINED (never OPTIMAL!)
+    streak_acts = [
+        ActivityRecord(
+            activity_id=f"streak_{i}",
+            start_date_local=datetime(2026, 11, 24 + i, 18, 0),
+            activity_date=date(2026, 11, 24 + i),
+            type="Badminton",
+            name="Hard Session",
+            moving_time_sec=3600.0,
+            icu_training_load=35.0,
+            hr_zone_sec=[120, 300, 900, 1200, 1080],  # High intensity heavy
+        )
+        for i in range(6)
+    ]
+    snap_streak = analyzer.build_weekly_snapshot(
+        wellness, [], as_of_date=as_of, activities=streak_acts
+    )
+    assert "CONSECUTIVE_HARD_DAYS_STREAK" in snap_streak.status_flags
+    assert snap_streak.recovery_status == RecoveryStatus.STRAINED
+    assert snap_streak.hr_zones_7d.polarization_status == "HIGH_INTENSITY_HEAVY"
+
+    # Optional HRV drop + SpO2 low warning -> RED_FLAG
+    hrv_spo2_records = [
+        w.model_copy(
+            update={
+                "hrv_ms": 38.0 if w.date >= as_of - timedelta(days=6) else 55.0,
+                "spo2_pct": 92.5 if w.date >= as_of - timedelta(days=6) else 97.5,
+                "sleep_n3_min": 35.0 if w.date >= as_of - timedelta(days=6) else 65.0,
+                "sleep_rem_min": 42.0 if w.date >= as_of - timedelta(days=6) else 80.0,
+            }
+        )
+        for w in wellness
+    ]
+    snap_opt = analyzer.build_weekly_snapshot(hrv_spo2_records, [], as_of_date=as_of)
+    assert snap_opt.recovery_status == RecoveryStatus.RED_FLAG
+    assert "SPO2_LOW_WARNING" in snap_opt.status_flags
+    assert "HRV_SEVERELY_SUPPRESSED" in snap_opt.status_flags
+
+    # Base64 service account decoding & friendly 403 storageQuotaExceeded error
+    b64_sa = base64.b64encode(json.dumps({"client_email": "bot@example.org"}).encode()).decode()
+    cfg_sa = Settings(gdrive_folder_id="f1", gdrive_service_account_json=b64_sa)  # type: ignore[arg-type]
+    cfg_sa.validate_for_gdrive()
+    assert _load_service_account_info(cfg_sa)["client_email"] == "bot@example.org"
+
+    dummy_file = tmp_path / "dummy.md"
+    dummy_file.write_text("# test", encoding="utf-8")
+    quota_err = HttpError(
+        httplib2.Response({"status": "403"}),
+        b'{"error": {"errors": [{"reason": "storageQuotaExceeded"}]}}',
+    )
+    mock_drive = MagicMock()
+    mock_drive.files.return_value.list.return_value.execute.return_value = {"files": []}
+    mock_drive.files.return_value.create.return_value.execute.side_effect = quota_err
+    exporter = GoogleDriveExporter(cfg_sa, drive_service=mock_drive, sleep_fn=lambda _: None)
+    with pytest.raises(RuntimeError, match="files.update"):
+        exporter.upload_or_overwrite(dummy_file, "dummy.md", "text/markdown")

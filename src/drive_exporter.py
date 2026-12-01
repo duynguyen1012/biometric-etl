@@ -680,7 +680,14 @@ class GoogleDriveExporter:
             )
             created = self._execute_with_retry(create_req, f"create('{remote_filename}')")
         except HttpError as exc:
-            if exc.resp.status == 403 and "storageQuotaExceeded" in str(exc):
+            raw_body = (
+                exc.content.decode("utf-8", errors="ignore")
+                if getattr(exc, "content", None)
+                else ""
+            )
+            if exc.resp.status == 403 and (
+                "storageQuotaExceeded" in str(exc) or "storageQuotaExceeded" in raw_body
+            ):
                 raise RuntimeError(
                     f"Google Drive từ chối tạo mới '{remote_filename}' do Service Account không có quota riêng trên My Drive cá nhân. "
                     f"Hãy tạo sẵn 1 file trống trùng tên '{remote_filename}' trong thư mục Drive được chia sẻ bằng tài khoản Google cá nhân "

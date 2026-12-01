@@ -586,3 +586,48 @@ def test_dashboard_html_xss_and_filter_attribute_safety(tmp_path: Path) -> None:
         openapi = client.get("/openapi.json").json()
         assert openapi["info"]["version"] == "3.2.0"
         assert "/api/dashboard" in openapi["paths"]
+        assert "exportWorkoutsCsv" in ui
+        assert 'id="btn-export-csv"' in ui
+
+
+def test_cli_main_check_health_mock_pipeline_and_demo_export(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Verify CLI `main()` entrypoints: `--check-health`, `--mock --dry-run`, and `--export-demo-dashboard`."""
+    from src.main import main as cli_main
+
+    db_path = tmp_path / "cli_e2e.db"
+    exp_dir = tmp_path / "cli_exports"
+    demo_out = tmp_path / "cli_demo.html"
+
+    rc_pipe = cli_main(
+        [
+            "--mock",
+            "--dry-run",
+            "--days",
+            "20",
+            "--as-of-date",
+            "2026-11-29",
+            "--db-path",
+            str(db_path),
+            "--export-dir",
+            str(exp_dir),
+        ]
+    )
+    assert rc_pipe == 0
+    assert (exp_dir / "latest_weekly_biometric_report.md").is_file()
+
+    capsys.readouterr()
+    rc_health = cli_main(["--check-health", "--db-path", str(db_path)])
+    assert rc_health == 0
+    health_json = json.loads(capsys.readouterr().out)
+    assert health_json["sqlite_integrity"] == "ok"
+    assert health_json["table_counts"]["wellness_daily"] >= 65
+    assert health_json["table_counts"]["activities_all"] > 0
+
+    rc_demo = cli_main(["--export-demo-dashboard", str(demo_out), "--days", "70"])
+    assert rc_demo == 0
+    assert "exportWorkoutsCsv" in demo_out.read_text(encoding="utf-8")
+
+    with pytest.raises(SystemExit):
+        cli_main(["--days", "0"])

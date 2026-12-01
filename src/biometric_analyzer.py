@@ -703,6 +703,16 @@ class BiometricAnalyzer:
                 positive_flags.append("BALANCED_TRAINING_FORM_TSB")
                 score += 4
 
+        if (
+            load_snapshot.weekly_monotony is not None
+            and load_snapshot.weekly_monotony >= 2.2
+        ):
+            negative_flags.append("HIGH_TRAINING_MONOTONY")
+            score -= 6
+        if load_snapshot.max_consecutive_hard_days >= 4:
+            negative_flags.append("CONSECUTIVE_HARD_DAYS_STREAK")
+            score -= 8
+
         # 5. Optional metrics (HRV, N3, REM, SpO2)
         hrv = baselines.get("hrv_ms")
         if hrv and hrv.delta_pct is not None:
@@ -1008,17 +1018,6 @@ class BiometricAnalyzer:
         status, score, flags, summary_vi = self.evaluate_recovery(
             wellness_7d, baselines, load_snapshot
         )
-        if (
-            load_snapshot.weekly_monotony is not None
-            and load_snapshot.weekly_monotony >= 2.2
-            and "HIGH_TRAINING_MONOTONY" not in flags
-        ):
-            flags.append("HIGH_TRAINING_MONOTONY")
-        if (
-            load_snapshot.max_consecutive_hard_days >= 4
-            and "CONSECUTIVE_HARD_DAYS_STREAK" not in flags
-        ):
-            flags.append("CONSECUTIVE_HARD_DAYS_STREAK")
 
         hr_zones_7d = self.summarize_hr_zones(acts_curr_7d)
         hr_zones_curr_month = self.summarize_hr_zones(acts_curr_month)

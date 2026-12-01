@@ -522,3 +522,54 @@ def test_intervals_client_edge_cases_timezone_glitches_and_bad_archives() -> Non
             client._request_with_retry("GET", "/athlete/i987654/forbidden")
         assert "i987654" not in str(exc_info.value)
         assert "<athlete>" in str(exc_info.value)
+
+
+def test_swim_debugger_lap_message_normalization_and_corrupt_fit_fallback() -> None:
+    """Verify multi-25m FIT `lap` frame splitting and fallback when FIT body is truncated."""
+    from types import SimpleNamespace
+
+    debugger = SwimDebugger()
+    fake_lap_frames = [
+        SimpleNamespace(
+            get_value=lambda name, fallback=None: {
+                "total_distance": 50.0,
+                "total_timer_time": 62.0,
+                "intensity": "active",
+                "total_strokes": 14,
+                "swim_stroke": "breaststroke",
+                "avg_swimming_cadence": 16,
+                "avg_heart_rate": 132,
+            }.get(name, fallback)
+        ),
+        SimpleNamespace(
+            get_value=lambda name, fallback=None: {
+                "total_distance": 0.0,
+                "total_timer_time": 18.0,
+                "intensity": "rest",
+            }.get(name, fallback)
+        ),
+    ]
+    notes: list[str] = []
+    extracted = debugger._extract_laps_from_fit_lap_messages(fake_lap_frames, 25.0, notes)  # type: ignore[arg-type]
+    assert len(extracted) == 3
+    assert extracted[0].distance_m == 25.0 and extracted[0].strokes == 7
+    assert extracted[2].is_active is False
+
+    # Valid 14-byte .FIT header prefix followed by truncated garbage -> falls back cleanly to JSON intervals
+    corrupt_fit_with_header = b"\x0e\x20\x54\x08\xff\x00\x00\x00.FIT\x00\x00\xff\xff\xff"
+    payload = SwimActivityPayload(
+        activity_id="trunc_fit_1",
+        name="Truncated FIT Swim",
+        start_time=datetime(2026, 11, 29, 17, 0),
+        pool_length_m=25.0,
+        raw_distance_m=50.0,
+        raw_moving_time_sec=60.0,
+        fit_bytes=corrupt_fit_with_header,
+        fallback_intervals=[
+            {"distance": 50.0, "moving_time": 60.0, "total_strokes": 12, "type": "WORK"}
+        ],
+        data_source="fit_file",
+    )
+    cleaned = debugger.process_activity_payload(payload)
+    assert cleaned.data_source == "api_fallback"
+    assert cleaned.true_distance_m == 50.0
