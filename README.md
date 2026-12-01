@@ -9,7 +9,8 @@
 [![Docker](https://img.shields.io/badge/Docker-Multi--Stage-2496ED?logo=docker&logoColor=white)](./Dockerfile)
 [![License: MIT](https://img.shields.io/badge/License-MIT-10B981.svg)](./LICENSE)
 
-🌐 **Language:** **English** | **[Tiếng Việt (Bản giới thiệu chi tiết & dễ hiểu)](./README.vi.md)**
+🌐 **Language:** **English** | **[Tiếng Việt (Bản giới thiệu chi tiết & dễ hiểu)](./README.vi.md)**  
+📐 **BA & QA Engineering Spec:** **[System Specification, SQLite ERD, Sequence Diagram & QA Traceability Matrix](./docs/SYSTEM_SPEC_AND_QA_STRATEGY.md)**
 
 > 🚀 **Try the Live Interactive Dashboard right in your browser (zero install, 70 days of anonymized synthetic data):**
 > 👉 **[https://duynguyen1012.github.io/biometric-etl/](https://duynguyen1012.github.io/biometric-etl/)**

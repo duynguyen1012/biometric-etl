@@ -1179,23 +1179,54 @@ def export_static_demo_dashboard(
 
 
 def create_dashboard_app(settings: Settings | None = None) -> FastAPI:
-    """Create FastAPI web application serving live analytics API and single-page UI."""
+    """Create FastAPI web application serving live analytics API, OpenAPI 3.1 docs, and single-page UI."""
     cfg = settings or get_settings()
     application = FastAPI(
-        title="Holistic Biometric & Multi-Sport Analytics Dashboard",
-        version="3.0.0",
+        title="Holistic Biometric & Multi-Sport Analytics API",
+        description=(
+            "REST API powering physiological readiness (`0-100`), 30-day Z-score baselines, "
+            "Banister `CTL/ATL/TSB/ACWR` curves, 5-zone HR polarization, and multi-sport `WoW`/`MoM` KPIs."
+        ),
+        version="3.2.0",
+        openapi_tags=[
+            {"name": "Observability", "description": "Container health & SQLite warehouse integrity probes."},
+            {"name": "Analytics", "description": "Schema-validated multi-sport & wellness KPI payloads."},
+            {"name": "UI", "description": "Interactive Chart.js single-page dashboard."},
+        ],
     )
 
-    @application.get("/api/health")
-    def health_check() -> dict[str, str]:
-        return {"status": "ok", "service": "biometric-dashboard"}
+    @application.get(
+        "/api/health",
+        tags=["Observability"],
+        summary="Liveness & SQLite integrity health check",
+    )
+    def health_check(detailed: bool = False) -> dict[str, object]:
+        base: dict[str, object] = {"status": "ok", "service": "biometric-dashboard"}
+        if detailed:
+            storage = BiometricStorage(cfg.sqlite_db_path)
+            db_ok = storage.verify_or_recover_db()
+            latest_dt = storage.get_latest_recorded_date()
+            base["db_integrity"] = "ok" if db_ok else "recovered"
+            base["latest_recorded_date"] = latest_dt.isoformat() if latest_dt else None
+            base["mock_mode"] = cfg.biometric_mock_mode
+        return base
 
-    @application.get("/api/dashboard", response_model=DashboardPayload)
+    @application.get(
+        "/api/dashboard",
+        response_model=DashboardPayload,
+        tags=["Analytics"],
+        summary="Fetch complete multi-sport & biometric KPI snapshot",
+    )
     def get_dashboard_data() -> DashboardPayload:
         storage = BiometricStorage(cfg.sqlite_db_path)
         return build_dashboard_payload(storage, is_demo=cfg.biometric_mock_mode)
 
-    @application.get("/", response_class=HTMLResponse)
+    @application.get(
+        "/",
+        response_class=HTMLResponse,
+        tags=["UI"],
+        summary="Serve interactive single-page analytics dashboard",
+    )
     def serve_dashboard_ui() -> HTMLResponse:
         return HTMLResponse(content=render_dashboard_html(embedded_payload=None))
 

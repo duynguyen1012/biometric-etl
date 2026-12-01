@@ -7,7 +7,8 @@
 [![FastMCP](https://img.shields.io/badge/MCP%20Server-5%20Tools%20%7C%202%20Resources%20%7C%202%20Prompts-6366F1)](https://modelcontextprotocol.io/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-10B981.svg)](./LICENSE)
 
-🌐 **Ngôn ngữ:** **[English](./README.md)** | **Tiếng Việt**
+🌐 **Ngôn ngữ:** **[English](./README.md)** | **Tiếng Việt**  
+📐 **Tài liệu BA & QA Chuyên sâu:** **[Đặc tả Hệ thống, Sơ đồ CSDL (ERD), Sequence Diagram & Ma trận Truy xuất Test (RTM)](./docs/SYSTEM_SPEC_AND_QA_STRATEGY.md)**
 
 > 🚀 **Trải nghiệm trực tiếp Web Dashboard ngay trên trình duyệt (không cần cài đặt, chạy trên dữ liệu mẫu ẩn danh 70 ngày):**
 > 👉 **[https://duynguyen1012.github.io/biometric-etl/](https://duynguyen1012.github.io/biometric-etl/)**

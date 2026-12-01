@@ -10,6 +10,9 @@ on:
 permissions:
   contents: read
 
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
 jobs:
   secret-guard:
     name: Secret & PII Leak Guard
@@ -96,8 +99,8 @@ jobs:
       - name: Run static code analysis (Ruff Linter)
         run: ruff check src tests
 
-      - name: Run unit & integration test suite with coverage
-        run: pytest -v --cov=src --cov-report=term-missing
+      - name: Run unit & integration test suite with coverage gate (>= 85%)
+        run: pytest -v --cov=src --cov-report=term-missing --cov-fail-under=85
 
       - name: Verify zero-secret E2E mock ETL pipeline (70 days)
         run: |

@@ -577,3 +577,12 @@ def test_dashboard_html_xss_and_filter_attribute_safety(tmp_path: Path) -> None:
         assert 'data-filter="${escapeHtml(lbl)}"' in ui
         assert "onclick=\"setSportFilter(${JSON.stringify" not in ui
         assert 'id="fetch-error-banner"' in ui
+
+        detailed_health = client.get("/api/health?detailed=true").json()
+        assert detailed_health["status"] == "ok"
+        assert detailed_health["db_integrity"] == "ok"
+        assert detailed_health["latest_recorded_date"] == "2026-11-29"
+
+        openapi = client.get("/openapi.json").json()
+        assert openapi["info"]["version"] == "3.2.0"
+        assert "/api/dashboard" in openapi["paths"]
