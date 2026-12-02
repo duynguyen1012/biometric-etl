@@ -268,7 +268,13 @@ DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Holistic Biometric & Multi-Sport Analytics Dashboard</title>
+  <title>Biometric & Multi-Sport Analytics Dashboard | biometric-etl</title>
+  <meta name="description" content="Interactive smartwatch readiness, 5-zone heart rate, 30-day RHR/sleep baselines, Banister CTL/ATL/TSB curves, and multi-sport WoW/MoM analytics dashboard." />
+  <meta property="og:title" content="Biometric & Multi-Sport Analytics Dashboard" />
+  <meta property="og:description" content="Interactive 70-day sample dashboard powered by Python ETL, SQLite WAL, FastAPI, and Chart.js." />
+  <meta property="og:type" content="website" />
+  <meta property="og:image" content="https://duynguyen1012.github.io/biometric-etl/assets/dashboard-preview.jpg" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230284c7'/%3E%3Ctext x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' font-family='Inter,Arial,sans-serif' font-size='34' font-weight='700' fill='white'%3EB%3C/text%3E%3C/svg%3E" />
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -288,7 +294,7 @@ DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
         <div class="w-10 h-10 rounded-xl bg-sky-600 text-white flex items-center justify-center font-bold text-lg shadow-sm">B</div>
         <div>
           <div class="flex flex-wrap items-center gap-2.5">
-            <h1 class="text-lg sm:text-xl font-bold text-slate-900 tracking-tight">Holistic Biometric & Multi-Sport Analytics</h1>
+            <h1 class="text-lg sm:text-xl font-bold text-slate-900 tracking-tight">Biometric & Multi-Sport Analytics</h1>
             <span id="demo-badge" class="hidden px-2.5 py-0.5 text-xs font-semibold rounded-full bg-amber-100 text-amber-800 border border-amber-200">
               Interactive Demo • 70d Synthetic Data
             </span>
@@ -545,7 +551,9 @@ DASHBOARD_HTML_TEMPLATE = r"""<!DOCTYPE html>
   </main>
 
   <footer class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 text-center text-xs text-slate-400">
-    Holistic Biometric & Multi-Sport ETL Platform • Python 3.11 + FastAPI + FastMCP + SQLite
+    Biometric &amp; Multi-Sport ETL Pipeline • Python 3.11 + FastAPI + FastMCP + SQLite ·
+    <a href="https://github.com/duynguyen1012/biometric-etl" target="_blank" rel="noopener noreferrer" class="underline hover:text-slate-600">GitHub Repo</a> ·
+    <a href="https://www.linkedin.com/in/ducduynguyen1012" target="_blank" rel="noopener noreferrer" class="underline hover:text-slate-600">LinkedIn</a>
   </footer>
 
   <script>
@@ -1238,7 +1246,7 @@ def create_dashboard_app(settings: Settings | None = None) -> FastAPI:
     """Create FastAPI web application serving live analytics API, OpenAPI 3.1 docs, and single-page UI."""
     cfg = settings or get_settings()
     application = FastAPI(
-        title="Holistic Biometric & Multi-Sport Analytics API",
+        title="Biometric & Multi-Sport Analytics API",
         description=(
             "REST API powering physiological readiness (`0-100`), 30-day Z-score baselines, "
             "Banister `CTL/ATL/TSB/ACWR` curves, 5-zone HR polarization, and multi-sport `WoW`/`MoM` KPIs."

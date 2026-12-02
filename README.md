@@ -11,6 +11,12 @@
 
 <p align="center">
   <a href="https://duynguyen1012.github.io/biometric-etl/">
+    <img src="./docs/assets/dashboard-preview.jpg" alt="Biometric & Multi-Sport Live Analytics Dashboard Preview" width="100%" />
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://duynguyen1012.github.io/biometric-etl/">
     <img src="./docs/assets/hero-overview.svg" alt="Biometric & Multi-Sport ETL Architecture Overview" width="100%" />
   </a>
 </p>
@@ -238,4 +244,4 @@ biometric-etl/
 
 ## License
 
-Released under the [MIT License](./LICENSE). Copyright (c) 2026 Nguyen Duc Duy.
+Released under the [MIT License](./LICENSE). Copyright (c) 2026 [Nguyen Duc Duy](https://github.com/duynguyen1012) · [LinkedIn](https://www.linkedin.com/in/ducduynguyen1012).

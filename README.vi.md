@@ -11,6 +11,12 @@
 
 <p align="center">
   <a href="https://duynguyen1012.github.io/biometric-etl/">
+    <img src="./docs/assets/dashboard-preview.jpg" alt="Ảnh giao diện Dashboard Biometric & Multi-Sport Analytics" width="100%" />
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://duynguyen1012.github.io/biometric-etl/">
     <img src="./docs/assets/hero-overview.svg" alt="Sơ đồ tổng quan hệ thống biometric-etl" width="100%" />
   </a>
 </p>
@@ -139,4 +145,4 @@ python -m src.mcp_server
 
 ## Giấy phép
 
-Phát hành theo [MIT License](./LICENSE). Bản quyền (c) 2026 Nguyễn Đức Duy.
+Phát hành theo [MIT License](./LICENSE). Bản quyền (c) 2026 [Nguyễn Đức Duy](https://github.com/duynguyen1012) · [LinkedIn](https://www.linkedin.com/in/ducduynguyen1012).
