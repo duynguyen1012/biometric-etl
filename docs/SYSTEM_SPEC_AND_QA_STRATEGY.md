@@ -1,7 +1,7 @@
 # System Specification, Data Architecture & QA Strategy
 
-> **Document Role:** Technical Business Analysis (BA) & Quality Assurance (QA) Engineering Artifact  
-> **System:** Holistic Biometric & Multi-Sport ETL Platform (`biometric-etl`)  
+> **Document Role:** Technical Business Analysis (BA) & Quality Assurance (QA) Engineering Spec  
+> **System:** Biometric & Multi-Sport ETL Pipeline (`biometric-etl`)  
 > **Author:** Nguyen Duc Duy
 
 ---
@@ -12,7 +12,7 @@
 | :--- | :--- |
 | **Problem Statement** | Consumer wearables isolate daily recovery metrics (`Resting HR`, `Sleep`, `Steps`) and multi-sport workouts (`Strength`, `Badminton`, `Run`, `Ride`, `HIIT`, `Swim`) inside mobile silos, suffer from raw sensor noise, and cannot be queried deterministically by AI assistants. |
 | **Target Personas** | **1. Everyday Multi-Sport Athlete:** Needs an objective daily readiness score (`0–100`) and workload balance (`WoW` / `MoM`) across diverse sports.<br/>**2. AI Coaching Agent (`Claude` / `Cursor` / `Antigravity`):** Requires structured, schema-validated tools and staleness metadata via `FastMCP`.<br/>**3. Automated Weekly Briefing Consumer (`Gemini Spark`):** Reads canonical Markdown/JSON snapshots from Google Drive every Monday morning (`08:15 UTC+7`). |
-| **Success Metrics (KPIs)** | • `100%` idempotent multi-run ingestion (zero duplicate workouts or laps).<br/>• `≥ 85%` automated line coverage enforced on every CI push.<br/>• `0` unhandled crashes on single-day wearable sensor spikes or corrupted `.FIT` archives.<br/>• `0` personal PII/secret leaks across public repository history and CI artifacts. |
+| **Success Metrics (KPIs)** | • `100%` idempotent multi-run ingestion (zero duplicate workouts or laps).<br/>• `≥ 90%` automated test coverage enforced on every CI push (`91%` across 29 Pytest cases).<br/>• `0` unhandled crashes on single-day wearable sensor spikes or corrupted `.FIT` archives.<br/>• `0` personal PII/secret leaks across public repository history and CI artifacts. |
 
 ---
 
