@@ -147,9 +147,7 @@ class Settings(BaseSettings):
         athlete_id = self.intervals_athlete_id.strip()
         if not athlete_id or athlete_id == "your_athlete_id_here":
             return False
-        if not api_key or api_key == "your_intervals_api_key_here":
-            return False
-        return True
+        return bool(api_key and api_key != "your_intervals_api_key_here")
 
     def validate_for_intervals(self) -> None:
         """Ensure Intervals.icu credentials are set before live API calls."""

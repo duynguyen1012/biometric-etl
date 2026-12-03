@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "biometric-etl"
 version = "3.2.0"
-description = "Automated Python ETL pipeline for holistic biometrics & multi-sport telemetry, rolling WoW/MoM analytics, FastMCP server & interactive dashboard."
+description = "Automated Python ETL pipeline for biometrics & multi-sport telemetry, rolling WoW/MoM analytics, FastMCP server & interactive dashboard."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { file = "LICENSE" }
@@ -31,6 +31,9 @@ biometric-mcp = "src.mcp_server:main"
 [tool.setuptools.packages.find]
 include = ["src*"]
 
+[tool.setuptools.package-data]
+src = ["templates/*.html"]
+
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
@@ -40,7 +43,7 @@ target-version = "py311"
 line-length = 110
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "B", "UP"]
+select = ["E", "F", "W", "B", "UP", "SIM"]
 ignore = ["E501"]
 
 [tool.coverage.run]

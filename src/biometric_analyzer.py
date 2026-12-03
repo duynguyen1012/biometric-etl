@@ -292,10 +292,7 @@ class BiometricAnalyzer:
             load_p = round(sum(a.icu_training_load or 0.0 for a in p_list), 1)
 
             dur_share = round((dur_c / tot_dur_c) * 100.0, 1) if tot_dur_c > 0 else 0.0
-            if tot_load_c > 0:
-                load_share = round((load_c / tot_load_c) * 100.0, 1)
-            else:
-                load_share = dur_share
+            load_share = round((load_c / tot_load_c) * 100.0, 1) if tot_load_c > 0 else dur_share
 
             # Duration-weighted average HR and peak Max HR for current period
             hr_items = [
@@ -731,28 +728,40 @@ class BiometricAnalyzer:
                 score += 8
 
         sleep_n3 = baselines.get("sleep_n3_min")
-        if sleep_n3 and sleep_n3.avg_7d is not None:
-            if sleep_n3.avg_7d < 45.0 or (
-                sleep_n3.delta_pct is not None and sleep_n3.delta_pct <= -18.0
-            ):
-                negative_flags.append("DEEP_SLEEP_N3_DEFICIT")
-                score -= 10
+        if (
+            sleep_n3
+            and sleep_n3.avg_7d is not None
+            and (
+                sleep_n3.avg_7d < 45.0
+                or (sleep_n3.delta_pct is not None and sleep_n3.delta_pct <= -18.0)
+            )
+        ):
+            negative_flags.append("DEEP_SLEEP_N3_DEFICIT")
+            score -= 10
 
         sleep_rem = baselines.get("sleep_rem_min")
-        if sleep_rem and sleep_rem.avg_7d is not None:
-            if sleep_rem.avg_7d < 55.0 or (
-                sleep_rem.delta_pct is not None and sleep_rem.delta_pct <= -18.0
-            ):
-                negative_flags.append("REM_SLEEP_DEFICIT")
-                score -= 8
+        if (
+            sleep_rem
+            and sleep_rem.avg_7d is not None
+            and (
+                sleep_rem.avg_7d < 55.0
+                or (sleep_rem.delta_pct is not None and sleep_rem.delta_pct <= -18.0)
+            )
+        ):
+            negative_flags.append("REM_SLEEP_DEFICIT")
+            score -= 8
 
         spo2 = baselines.get("spo2_pct")
-        if spo2 and spo2.avg_7d is not None:
-            if spo2.avg_7d < 94.0 or (
-                spo2.delta_abs is not None and spo2.delta_abs <= -2.0
-            ):
-                severe_flags.append("SPO2_LOW_WARNING")
-                score -= 25
+        if (
+            spo2
+            and spo2.avg_7d is not None
+            and (
+                spo2.avg_7d < 94.0
+                or (spo2.delta_abs is not None and spo2.delta_abs <= -2.0)
+            )
+        ):
+            severe_flags.append("SPO2_LOW_WARNING")
+            score -= 25
 
         score = max(0, min(100, score))
 

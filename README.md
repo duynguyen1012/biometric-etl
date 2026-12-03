@@ -223,9 +223,12 @@ biometric-etl/
 │   ├── intervals_client.py        # Intervals.icu REST client, TZ normalization & outlier filter
 │   ├── biometric_analyzer.py      # Readiness, 30d baselines, WoW/MoM, 5-Zone HR & recovery lag
 │   ├── storage.py                 # SQLite WAL store, quick_check recovery & migrations
-│   ├── drive_exporter.py          # Markdown/JSON exports, atomic I/O & Drive update sync
+│   ├── drive_exporter.py          # Atomic Markdown/JSON exports & Google Drive update sync
+│   ├── report_renderer.py         # Pure Markdown report renderer (weekly & monthly tables)
 │   ├── mcp_server.py              # FastMCP server (5 Tools, 2 Resources, 2 Prompts)
-│   ├── dashboard.py               # FastAPI + Chart.js UI & standalone HTML exporter
+│   ├── dashboard.py               # FastAPI API & standalone HTML exporter
+│   ├── templates/
+│   │   └── dashboard.html         # Chart.js + Tailwind dashboard UI template
 │   ├── swim_debugger.py           # Optional binary .FIT pool-lap split-pair cleaner
 │   └── main.py                    # CLI entry point (--mock, --dry-run, --include-monthly)
 ├── tests/

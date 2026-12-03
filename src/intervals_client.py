@@ -165,20 +165,19 @@ class IntervalsClient:
                 response = self._client.request(method, url, params=params)
                 if allow_404 and response.status_code in (204, 404):
                     return None
-                if response.status_code in RETRYABLE_STATUS_CODES:
-                    if attempt < self.max_retries:
-                        retry_after = response.headers.get("Retry-After")
-                        delay = self._compute_retry_delay(retry_after, attempt)
-                        logger.warning(
-                            "Intervals API returned %d on %s (attempt %d/%d). Retrying in %.2fs...",
-                            response.status_code,
-                            self._redact_url(url),
-                            attempt + 1,
-                            self.max_retries + 1,
-                            delay,
-                        )
-                        self._sleep(delay)
-                        continue
+                if response.status_code in RETRYABLE_STATUS_CODES and attempt < self.max_retries:
+                    retry_after = response.headers.get("Retry-After")
+                    delay = self._compute_retry_delay(retry_after, attempt)
+                    logger.warning(
+                        "Intervals API returned %d on %s (attempt %d/%d). Retrying in %.2fs...",
+                        response.status_code,
+                        self._redact_url(url),
+                        attempt + 1,
+                        self.max_retries + 1,
+                        delay,
+                    )
+                    self._sleep(delay)
+                    continue
                 if response.status_code >= 400:
                     snippet = response.text[:300] if response.text else ""
                     raise IntervalsAPIError(
