@@ -1,41 +1,136 @@
-# Biometric & Multi-Sport ETL Pipeline (`biometric-etl`)
+<div align="center">
+
+# Personal Biometric & Multi-Sport ETL Pipeline (`biometric-etl`)
+
+**Resilient Python 3.11+ Health & Multi-Sport Data Pipeline with 4-Table SQLite WAL Warehouse, Self-Healing Corruption Recovery, FastAPI + Chart.js Analytics Dashboard, and FastMCP AI Server**
 
 [![CI Pipeline](https://github.com/duynguyen1012/biometric-etl/actions/workflows/ci.yml/badge.svg)](https://github.com/duynguyen1012/biometric-etl/actions/workflows/ci.yml)
-[![Live Demo](https://img.shields.io/badge/Live%20Demo-GitHub%20Pages-0284C7?logo=githubpages&logoColor=white)](https://duynguyen1012.github.io/biometric-etl/)
+[![Pytest Coverage](https://img.shields.io/badge/Pytest-29%2F29_PASS_%7C_91%25_Coverage-2ea043?logo=pytest&logoColor=white)](./tests/)
+[![CI Coverage Gate](https://img.shields.io/badge/CI_Gate-%3E%3D_90%25_Required-0ea5e9?logo=githubactions&logoColor=white)](./.github/workflows/ci.yml)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-10B981.svg)](./LICENSE)
 
-**Language:** **English** | **[Tiếng Việt](./README.vi.md)**  
-**BA & QA Spec:** **[System Spec, SQLite ERD, Sequence Diagram & QA Traceability Matrix](./docs/SYSTEM_SPEC_AND_QA_STRATEGY.md)**  
-**Live Dashboard Demo (70-day sample data):** **[https://duynguyen1012.github.io/biometric-etl/](https://duynguyen1012.github.io/biometric-etl/)**
+<p>
+  <a href="https://duynguyen1012.github.io/biometric-etl/"><img src="https://img.shields.io/badge/📊_Live_Dashboard-70--Day_Demo-2563EB?style=for-the-badge" alt="Live Dashboard" /></a>
+  <a href="https://duynguyen1012.github.io/biometric-etl/api.html"><img src="https://img.shields.io/badge/⚡_OpenAPI_Docs-Swagger_UI-0284C7?style=for-the-badge" alt="OpenAPI Swagger UI" /></a>
+  <a href="./docs/SYSTEM_SPEC_AND_QA_STRATEGY.md"><img src="https://img.shields.io/badge/📐_ERD_%26_QA_Spec-7_FR_•_4_NFR_•_Sequence_•_RTM-0F172A?style=for-the-badge" alt="ERD and QA Spec" /></a>
+  <a href="./tests/"><img src="https://img.shields.io/badge/🧪_Test_Suite-29_Pytest_Specs-059669?style=for-the-badge" alt="Pytest Suite" /></a>
+  <a href="./.github/workflows/ci.yml"><img src="https://img.shields.io/badge/🛡️_Secret_%26_PII_Guard-0_Violations-7C3AED?style=for-the-badge" alt="CI Secret Guard" /></a>
+</p>
+
+<p>
+  <strong>Language:</strong> <a href="./README.md"><strong>English</strong></a> · <a href="./README.vi.md"><strong>Tiếng Việt</strong></a>
+</p>
+
+</div>
+
+---
+
+## 30-Second Engineering & QA Evidence Summary
+
+| Verification Layer | Measured Result (Live Codebase) | What Is Proven & Enforced in CI | Source / Artifact |
+| :--- | :--- | :--- | :--- |
+| **Pytest Automated Suite** | **`29 / 29 PASS`** (`91%` Coverage) | `2,646` statements audited across `11` modules with strict `--cov-fail-under=90` CI failure gate | [`tests/`](./tests/) · [`.github/workflows/ci.yml`](./.github/workflows/ci.yml) |
+| **Static Analysis & Secret Guard** | **`0` Warnings · `0` Leaks** | `ruff check src tests` + regex CI guard blocking `.env`, `.db`, private keys, cloud tokens, PII emails & local user paths | [`.github/workflows/ci.yml`](./.github/workflows/ci.yml) |
+| **SQLite `WAL` Data Warehouse** | **`4` Relational Tables (`UPSERT`)** | `wellness_daily`, `activities_all`, `swim_sessions`, `swim_laps` (`ON DELETE CASCADE`), `readonly=True` query isolation & `PRAGMA quick_check` self-healing | [`src/storage.py`](./src/storage.py) · [`SYSTEM_SPEC_AND_QA_STRATEGY.md`](./docs/SYSTEM_SPEC_AND_QA_STRATEGY.md) |
+| **End-to-End Mock Pipeline** | **`70` Simulated Multi-Sport Days** | Zero-secret `--mock --dry-run --days 70` smoke run verifying Markdown/JSON atomic exports & static HTML parity | [`src/main.py`](./src/main.py) |
+| **FastMCP AI Server** | **`5` Tools · `2` Resources · `2` Prompts** | Tested over in-memory client, `stdio` JSON-RPC subprocess, and HTTP Bearer auth (`hmac.compare_digest`) | [`src/mcp_server.py`](./src/mcp_server.py) · [`tests/test_mcp_and_dashboard.py`](./tests/test_mcp_and_dashboard.py) |
+| **System Architecture Spec** | **`7` FRs · `4` NFRs · `ERD` · `RTM`** | Full boundary validation rules, Sequence Diagram, sensor outlier bounds & test traceability matrix | [`docs/SYSTEM_SPEC_AND_QA_STRATEGY.md`](./docs/SYSTEM_SPEC_AND_QA_STRATEGY.md) |
+
+---
+
+## Security, Privacy & Reliability Proof
+
+### 1. Automated PII / API Key Leak Guard & Endpoint Token Redaction
+
+- **CI Secret & PII Gate (`.github/workflows/ci.yml`):** Runs before Pytest on every push/PR across all `git ls-files`, immediately failing the build if any `.env`, `.db`/`.sqlite`, private key header, GitHub/GCP token (`ghp_*`, `AIza*`), personal email, or absolute workstation home-directory path is committed.
+- **Runtime Secret Isolation & Log Redaction (`src/config.py` & `src/intervals_client.py`):** API keys are wrapped in Pydantic `SecretStr`, HTTP MCP endpoints verify Bearer tokens via constant-time `hmac.compare_digest`, Dashboard HTML outputs are XSS-tested (`test_dashboard_html_xss_and_filter_attribute_safety`), and `athlete_id` is scrubbed from every logged or raised URL:
+
+```python
+# src/intervals_client.py — Redacts personal athlete_id before logging warnings or raising IntervalsAPIError
+def _redact_url(self, url: str) -> str:
+    """Redact personal athlete ID from logged or raised endpoint paths."""
+    if self.athlete_id and self.athlete_id in url:
+        return url.replace(self.athlete_id, "<athlete>")
+    return url
+```
+
+### 2. HTTP `408 / 429 / 5xx` Retry Backoff with Capped `Retry-After`
+
+- **Fault-Tolerant Ingestion (`src/intervals_client.py` & `src/drive_exporter.py`):** Transient HTTP errors (`408`, `429`, `500`, `502`, `503`, `504`) and `httpx.TimeoutException` / `NetworkError` trigger exponential backoff with jitter while capping upstream `Retry-After` headers at `30.0s` so stalled servers cannot hang cron jobs:
+
+```python
+RETRYABLE_STATUS_CODES = frozenset({408, 429, 500, 502, 503, 504})
+MAX_RETRY_AFTER_SEC = 30.0
+
+@staticmethod
+def _compute_retry_delay(retry_after: str | None, attempt: int) -> float:
+    if retry_after:
+        try:
+            parsed = float(retry_after.strip())
+            if parsed >= 0:
+                return min(parsed, MAX_RETRY_AFTER_SEC)
+        except ValueError:
+            pass
+    return (1.0 * (2**attempt)) + random.uniform(0.05, 0.35)
+```
+
+- **Verified by:** `test_intervals_client_edge_cases_timezone_glitches_and_bad_archives` (`tests/test_swim_debugger.py`) and `test_drive_exporter_transient_retry_and_markdown_pipe_escaping` (`tests/test_biometric_analyzer.py`).
+
+### 3. SQLite `WAL` Corruption Self-Healing (`PRAGMA quick_check`) & Idempotent `UPSERT`
+
+- **Self-Healing Warehouse (`src/storage.py`):** If power loss or disk corruption damages the SQLite file, `BiometricStorage` detects failure via `PRAGMA quick_check;`, quarantines the damaged database to `.corrupt.<UTC_TIMESTAMP>.bak` (removing stale `-wal`/`-shm` sidecars), and rebuilds a clean `WAL` schema automatically.
+- **Idempotent Multi-Run `UPSERT`:** Repeated syncs over overlapping 70-day windows update existing primary keys (`ON CONFLICT(date) DO UPDATE`, `ON CONFLICT(activity_id) DO UPDATE`) with zero duplicate rows:
+
+```python
+# tests/test_biometric_analyzer.py — Verifies corruption quarantine + rebuild & idempotent UPSERT
+def test_sqlite_corruption_self_healing_and_swim_metadata_sync(tmp_path: Path) -> None:
+    corrupt_db = tmp_path / "corrupt_cache.db"
+    corrupt_db.write_bytes(b"CORRUPTED_NON_SQLITE_BINARY_GARBAGE_HEADER_12345")
+
+    storage = BiometricStorage(corrupt_db)
+    assert storage.verify_or_recover_db() is True
+    backups = list(tmp_path.glob("corrupt_cache.db.corrupt.*.bak"))
+    assert len(backups) == 1  # Corrupted file safely quarantined; fresh WAL schema operational
+```
+
+---
+
+## Visual Evidence: Dashboard, 4-Table ERD, Pytest Gate & FastMCP Output
 
 <p align="center">
   <a href="https://duynguyen1012.github.io/biometric-etl/">
     <img src="./docs/assets/dashboard-preview.jpg" alt="Biometric & Multi-Sport Live Analytics Dashboard Preview" width="100%" />
   </a>
 </p>
+<p align="center"><sub>Interactive <code>FastAPI + Chart.js</code> Dashboard (<a href="https://duynguyen1012.github.io/biometric-etl/">Live 70-Day Demo</a>): Readiness (<code>0–100</code>), Multi-Sport workload breakdown, 5-Zone HR polarization, and 60-day Fitness vs. Fatigue curves.</sub></p>
 
 <p align="center">
-  <a href="https://duynguyen1012.github.io/biometric-etl/">
-    <img src="./docs/assets/hero-overview.svg" alt="Biometric & Multi-Sport ETL Architecture Overview" width="100%" />
-  </a>
+  <img src="./docs/screenshots/sqlite-erd-4tables.png" alt="4-Table SQLite WAL Entity-Relationship Diagram" width="100%" />
 </p>
 
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h4 align="center">Ruff + Pytest Coverage Gate (29/29 PASS · 91%)</h4>
+      <img src="./docs/screenshots/pytest-coverage-gate.png" alt="Pytest 29 passed and 91% coverage output with --cov-fail-under=90" width="100%" />
+      <p align="center"><sub>Real test execution across <code>2,646</code> statements enforcing <code>--cov-fail-under=90</code>.</sub></p>
+    </td>
+    <td width="50%" valign="top">
+      <h4 align="center">Live FastMCP Server JSON Tool Response</h4>
+      <img src="./docs/screenshots/fastmcp-json-response.png" alt="FastMCP Server get_recovery_and_wellness_summary JSON Output" width="100%" />
+      <p align="center"><sub>Real structured JSON returned by <code>get_recovery_and_wellness_summary</code> over a readonly SQLite connection.</sub></p>
+    </td>
+  </tr>
+</table>
+
 ---
 
-## Why I Built This
+## Architecture & 4-Stage Data Flow
 
-I wear a smartwatch daily across badminton, gym workouts, running, cycling, and occasional pool swims. Phone health apps are fine for checking yesterday's summary, but they get frustrating once you want to compare training load week over week across different sports, spot indoor lap-splitting errors, or let an AI assistant check your actual sleep and resting heart rate history before recommending a workout.
-
-`biometric-etl` pulls daily health and activity streams from **Intervals.icu**, filters out noisy readings, stores a clean local warehouse in **SQLite**, computes recovery and training-load trends, and exposes those numbers through three interfaces:
-
-1. **Web Dashboard (`FastAPI` + `Chart.js`):** View Readiness score (`0–100`), sport workload breakdown, 5-zone heart rate distribution, 30-day RHR/sleep baselines, and 60-day Fitness vs. Fatigue curves with Weekly (`WoW`) / Monthly (`MoM`) toggles.
-2. **MCP Server (`FastMCP`):** Connect to Claude Desktop, Cursor, or Google Antigravity over `stdio` or HTTP so an assistant can read live SQLite metrics instead of guessing.
-3. **Scheduled Weekly Sync (`GitHub Actions` -> `Google Drive`):** Every Monday at `08:15` (`UTC+7`), a workflow refreshes the last 7 days of data and updates Markdown/JSON reports in Google Drive.
-
----
-
-## How Data Flows (4 Stages)
+<p align="center">
+  <img src="./docs/assets/hero-overview.svg" alt="Biometric & Multi-Sport ETL Architecture Overview" width="100%" />
+</p>
 
 ```mermaid
 flowchart LR
@@ -44,207 +139,85 @@ flowchart LR
     end
 
     subgraph S2["2. ETL & Cleaning"]
-        CLIENT["IntervalsClient<br/>(Retry Backoff • Range Filter • TZ Sync)"]
+        CLIENT["IntervalsClient<br/>(Retry Backoff • Outlier Filter • VN TZ)"]
         DENOISE["Optional .FIT Denoiser<br/>(Pool Lap Split-Pair Merger)"]
-        DB[("SQLite WAL Database<br/>Idempotent UPSERT + Integrity Check")]
+        DB[("SQLite WAL Warehouse (4 Tables)<br/>Idempotent UPSERT + PRAGMA quick_check")]
     end
 
     subgraph S3["3. Analytics Engine"]
         ANALYZER["BiometricAnalyzer<br/>Readiness (0–100) • WoW & MoM<br/>Banister CTL/ATL/TSB • 5-Zone HR"]
     end
 
-    subgraph S4["4. Outputs"]
+    subgraph S4["4. Serving & Automation"]
         DASH["FastAPI Dashboard<br/>& GitHub Pages Demo"]
-        MCP["FastMCP Server<br/>(Claude / Cursor / Antigravity)"]
+        MCP["FastMCP Server<br/>(5 Tools • 2 Resources • 2 Prompts)"]
         GDRIVE["Google Drive Sync<br/>(Mon 08:15 UTC+7)"]
     end
 
     ICU --> CLIENT
-    CLIENT -->|"Daily Wellness & Activities"| DB
-    CLIENT -.->|"Only if Pool .FIT Exists"| DENOISE
-    DENOISE -.->|"Cleaned Distance"| DB
-    DB --> ANALYZER
-    ANALYZER --> DASH
-    DB <--> MCP
+    CLIENT -->|"Pydantic v2 Validated"| DB
+    CLIENT -.->|"If Pool .FIT Exists"| DENOISE -.-> DB
+    DB --> ANALYZER --> DASH
+    DB <-->|"readonly=True"| MCP
     ANALYZER --> GDRIVE
 ```
 
-1. **Extract & Normalize (`src/intervals_client.py`):** Fetches daily wellness and workout records via `httpx` with exponential backoff and `Retry-After` handling, normalizes timestamps to `Asia/Ho_Chi_Minh`, and drops out-of-range sensor glitches to `None` without breaking the run.
-2. **Clean & Store (`src/swim_debugger.py`, `src/storage.py`):** Saves records into SQLite (`wellness_daily`, `activities_all`, `swim_sessions`) using idempotent `UPSERT`. If pool swim `.FIT` files are present, an incremental parser merges split 25m turns; if there are no swims, swim sections stay hidden.
-3. **Analyze (`src/biometric_analyzer.py`):** Calculates Readiness (`0–100`), 30-day Z-score deviations, `WoW` and `MoM` deltas, 5-zone HR time, Foster's monotony/strain, and next-morning RHR response after late or hard sessions.
-4. **Serve & Export (`src/dashboard.py`, `src/mcp_server.py`, `src/drive_exporter.py`):** Serves charts and JSON via FastAPI, exposes 5 MCP tools / 2 resources / 2 prompts, and updates local/Google Drive reports atomically.
+1. **Extract & Normalize (`src/intervals_client.py`, `src/models.py`):** Pulls wellness and multi-sport workouts via `httpx`, normalizes timestamps to `Asia/Ho_Chi_Minh`, and sanitizes out-of-range optical sensor spikes (`RHR < 25`, `HRV > 300`, `SpO2 > 100%`) to `None` via **Pydantic v2** validators without aborting the batch.
+2. **Clean & Persist (`src/storage.py`, `src/swim_debugger.py`):** Stores records idempotently in SQLite `WAL` (`wellness_daily`, `activities_all`, `swim_sessions`, `swim_laps`). Optional binary `.FIT` parser merges mid-pool split laps (`MID_POOL_SPLIT_PAIR`) and stays hidden when swim count is `0`.
+3. **Analyze (`src/biometric_analyzer.py`):** Computes Readiness (`0–100`), 30-day rolling Z-scores, `WoW`/`MoM` comparisons, Banister `CTL/ATL/TSB/ACWR`, 5-zone HR distribution, Foster monotony/strain, and post-workout morning RHR lag.
+4. **Serve & Sync (`src/dashboard.py`, `src/mcp_server.py`, `src/drive_exporter.py`):** Serves FastAPI + Chart.js visuals, exposes live data to Claude/Cursor/Antigravity via **FastMCP** (including `data_staleness_days` & `sync_recommended`), and updates Google Drive snapshots atomically (`files.update`).
 
 ---
 
-## Metrics Explained Simply
-
-| Metric | What It Measures | How It Is Used Here |
-| :--- | :--- | :--- |
-| **Readiness Score (`0–100`)** | Daily recovery estimate (`OPTIMAL`, `NORMAL`, `STRAINED`, `RED_FLAG`). | Combines overnight resting heart rate drift, sleep duration/quality, and accumulated training fatigue. |
-| **Resting HR (`RHR`) vs. 30d Baseline** | Heartbeats per minute at rest compared against your 30-day rolling average (`±SD`). | A sudden jump of `+3 to +5 bpm` above your 30-day baseline flags accumulated strain or poor sleep. |
-| **CTL / ATL / TSB** *(Banister Model)* | `CTL`: 42-day fitness base · `ATL`: 7-day acute fatigue · `TSB`: `CTL - ATL` freshness. | Helps check whether load is progressing sustainably (`TSB` `-10` to `+8`) or dipping into overreaching (`TSB <= -20`). |
-| **ACWR** *(Workload Ratio)* | Ratio of 7-day fatigue (`ATL`) to 42-day base (`CTL`). | Flags sudden jumps in weekly workload (`> 1.75`) vs. steady training (`0.8 – 1.3`). |
-| **5-Zone HR Distribution** | Minutes spent from `Z1 Recovery` to `Z5 Peak`. | Maps 7-zone Friel wearable arrays into 5 zones to check easy vs. high-intensity balance. |
-| **Monotony & Strain** *(Foster)* | How repetitive daily training loads are across the week. | Highlights stretches of `4+` hard days in a row (`>= 28 ICU Load`) without easier recovery days. |
-| **Recovery Lag** | Morning RHR and sleep changes following hard or late-evening (`>= 19:00`) workouts. | Compares days after hard workouts against rest days in your personal history. |
-| **True Swim Distance & SWOLF** *(Optional)* | Cleaned pool distance and efficiency (`time + strokes` per 25m lap). | Parses binary `.FIT` frames to merge split laps (`MID_POOL_SPLIT_PAIR`); hidden automatically when swim count is `0`. |
-
----
-
-## Reliability & Testing Notes
-
-- **Resilient HTTP & Log Safety:** Handles `408/429/5xx` API responses cleanly, avoids `naive` vs. `aware` datetime comparison errors, and masks `athlete_id` tokens before logging or raising exceptions.
-- **SQLite `WAL` Read/Write Separation:** Queries run on `readonly=True` connections so parallel MCP tool calls do not block on write locks. Startup runs `PRAGMA quick_check`, backs up corrupted files to `.corrupt.*.bak` if needed, rebuilds cleanly, and checkpoints WAL logs.
-- **Atomic Exports & Drive Quota Workaround:** Uses `.tmp` staging + `os.replace()` for local files, and updates existing fixed files (`files.update`) on Google Drive to work around GCP Service Account 0-byte quota limits (`HTTP 403 storageQuotaExceeded`).
-- **Automated Quality Checks:** GitHub Actions runs a secret/PII/local-path scanner on tracked files, `ruff check src tests` (`0` warnings), **29 Pytest unit & integration tests (`91%` total coverage across `2,647` statements, `>= 90%` CI gate)**, an end-to-end 70-day `--mock` run, and a non-root multi-stage Docker build.
-
----
-
-## MCP Server (`FastMCP`)
-
-[`src/mcp_server.py`](./src/mcp_server.py) runs over `stdio` (for desktop/IDE agents) or `streamable-http` / `sse` (with optional `hmac.compare_digest` Bearer token auth). Responses include `current_date_vn`, `data_staleness_days`, and `sync_recommended` so agents can sync recent workouts first if local data is behind today's date.
+## FastMCP Server Interface (`src/mcp_server.py`)
 
 | Type | Name | Description |
 | :--- | :--- | :--- |
-| **Tool** | `get_recovery_and_wellness_summary` | Readiness (`0–100`), status, Banister `CTL/ATL/TSB/ACWR`, 5-zone HR, and `WoW`/`MoM` RHR & sleep deltas. |
-| **Tool** | `get_multisport_breakdown` | Sessions, duration, calories, load share `%`, and HR stats grouped by sport against the prior period. |
-| **Tool** | `get_recent_activities` | Recent workouts with optional case-insensitive `sport_type` filter (`Badminton`, `Workout`, `Run`, `Ride`, `HIIT`, `Walk`). |
-| **Tool** | `trigger_data_sync` | Pulls latest Intervals.icu data into SQLite with lock protection (blocked when mock mode is enabled). |
+| **Tool** | `get_recovery_and_wellness_summary` | Readiness (`0–100`), status flags, Banister `CTL/ATL/TSB/ACWR`, 5-zone HR, and `WoW`/`MoM` RHR & sleep deltas. |
+| **Tool** | `get_multisport_breakdown` | Sessions, duration, calories, load share `%`, and HR stats grouped by sport against the prior window. |
+| **Tool** | `get_recent_activities` | Recent workouts with case-insensitive `sport_type` filter (`Badminton`, `Workout`, `Run`, `Ride`, `HIIT`, `Walk`). |
+| **Tool** | `trigger_data_sync` | Pulls latest Intervals.icu records into SQLite with lock protection (safely blocked when `BIOMETRIC_MOCK_MODE=true`). |
 | **Tool** | `get_cleaned_swim_audit` | Returns `.FIT` pool-swim denoising logs and `MID_POOL_SPLIT_PAIR` audit entries. |
-| **Resource** | `biometric://reports/latest-markdown` | Latest weekly biometric & multi-sport Markdown report from SQLite. |
-| **Resource** | `biometric://reports/latest-json` | Structured `WeeklySnapshot` JSON payload for grounded Q&A. |
-| **Prompt** | `weekly_coaching_briefing` | Weekly training/recovery review prompt pre-filled with live SQLite numbers. |
-| **Prompt** | `multisport_training_and_recovery_audit` | Checks cardio/strength split, high-intensity load, and `ACWR` trends. |
-
-<details>
-<summary>Sample <code>mcp_config.json</code> for Claude Desktop / Cursor / Antigravity</summary>
-
-```json
-{
-  "mcpServers": {
-    "biometric-etl": {
-      "command": "/absolute/path/to/biometric-etl/.venv/bin/python",
-      "args": ["-m", "src.mcp_server", "--transport", "stdio"],
-      "cwd": "/absolute/path/to/biometric-etl"
-    }
-  }
-}
-```
-*(On Windows, use `...\\.venv\\Scripts\\python.exe`.)*
-</details>
+| **Resource** | `biometric://reports/latest-markdown` | Latest weekly biometric & multi-sport Markdown report rendered from SQLite. |
+| **Resource** | `biometric://reports/latest-json` | Canonical `WeeklySnapshot` JSON payload for deterministic LLM Q&A. |
+| **Prompt** | `weekly_coaching_briefing` | Pre-filled weekly recovery & training review prompt grounded in SQLite metrics. |
+| **Prompt** | `multisport_training_and_recovery_audit` | Audits cardio/strength balance, high-intensity polarization, and `ACWR` spike risk. |
 
 ---
 
-## Quick Start (No API Key Required)
-
-Built-in `--mock` mode generates **70 days of synthetic multi-sport data** so you can test the whole pipeline, dashboard, and MCP server offline:
-
-### Local Python Setup
+## Quick Start (Zero API Keys Required via Docker or `--mock`)
 
 ```bash
+# Option A: Run Live FastAPI Dashboard + Swagger UI (/docs) in 1 Docker command via GHCR (no clone needed)
+docker run --rm -p 8000:8000 -e BIOMETRIC_MOCK_MODE=true \
+  ghcr.io/duynguyen1012/biometric-etl:latest \
+  uvicorn src.dashboard:app --host 0.0.0.0 --port 8000
+
+# Option B: Clone & run full Python + Pytest suite locally
 git clone https://github.com/duynguyen1012/biometric-etl.git
 cd biometric-etl
 
 python -m venv .venv
-# Linux / macOS:
-source .venv/bin/activate
-# Windows PowerShell:
-# .\.venv\Scripts\Activate.ps1
-
+# Linux / macOS: source .venv/bin/activate
+# Windows PowerShell: .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 
-# 1. Lint & run 29 Pytest tests with coverage
+# 1. Lint & run all 29 Pytest specs with >=90% coverage gate
 ruff check src tests
-pytest -v --cov=src
+pytest -v --cov=src --cov-report=term-missing --cov-fail-under=90
 
-# 2. Run 70-day mock pipeline (writes Markdown & JSON reports)
+# 2. Run 70-day mock ETL pipeline (writes atomic Markdown & JSON reports)
 python -m src.main --mock --dry-run --days 70
 
-# 3. Export standalone interactive HTML dashboard
-python -m src.main --export-demo-dashboard docs/index.html
-
-# 4. Run FastAPI dashboard at http://localhost:8000
+# 3. Launch FastAPI Dashboard (http://localhost:8000) or FastMCP Server
 BIOMETRIC_MOCK_MODE=true SQLITE_DB_PATH=data/mock_biometric_history.db uvicorn src.dashboard:app --port 8000
-
-# 5. Run MCP server (stdio default, or Streamable HTTP on port 8080)
-python -m src.mcp_server
 python -m src.mcp_server --transport streamable-http --port 8080
 ```
 
-### Docker Compose
-
-```bash
-cp .env.example .env
-
-docker compose run --rm etl python -m src.main --mock --dry-run --days 70 --db-path /app/data/biometric_history.db
-docker compose up -d dashboard mcp-server
-
-# Dashboard: http://localhost:8000  |  MCP health: http://localhost:8080/health
-```
-
----
-
-## Connecting Live Smartwatch Data (`.env`)
-
-1. Copy `.env.example` to `.env` (gitignored by default).
-2. Add your **Intervals.icu** Athlete ID and Personal API Key (*Settings -> Developer Settings*):
-
-| Variable | Default | Description |
-| :--- | :--- | :--- |
-| `INTERVALS_ATHLETE_ID` | `""` | Intervals.icu Athlete ID (e.g. `i000000`) |
-| `INTERVALS_API_KEY` | `""` | Intervals.icu personal developer API key |
-| `SQLITE_DB_PATH` | `data/biometric_history.db` | Local SQLite database path |
-| `LOCAL_EXPORT_DIR` | `data/exports` | Output folder for Markdown & JSON exports |
-| `GDRIVE_FOLDER_ID` | `""` | Optional Google Drive folder ID for weekly sync |
-| `GDRIVE_SERVICE_ACCOUNT_FILE` | `""` | Optional path to GCP Service Account JSON key |
-| `GDRIVE_SERVICE_ACCOUNT_JSON` | `""` | Optional raw or Base64 Service Account JSON (for CI secrets) |
-| `MCP_AUTH_TOKEN` | `""` | Optional Bearer token for HTTP/SSE MCP endpoints |
-| `BIOMETRIC_MOCK_MODE` | `false` | Set `true` to block external sync writes in demo mode |
-| `ALERT_WEBHOOK_URL` | `""` | Optional Discord/Telegram webhook URL for cron failures |
-
-3. Run `python -m src.main --days 70 --dry-run` locally, or configure GitHub Actions secrets for the weekly Monday `08:15 UTC+7` run.
-
----
-
-## Project Layout
-
-```text
-biometric-etl/
-├── .github/workflows/
-│   ├── ci.yml                     # Secret/PII guard + Ruff + Pytest (>=90% cov) + E2E smoke test
-│   └── weekly_etl.yml             # Monday 08:15 UTC+7 cron ETL + failure webhook alert
-├── docs/
-│   ├── SYSTEM_SPEC_AND_QA_STRATEGY.md
-│   ├── assets/hero-overview.svg
-│   └── index.html                 # Static GitHub Pages interactive demo
-├── src/
-│   ├── config.py                  # Pydantic Settings v2 & credential checks
-│   ├── models.py                  # Wellness, ActivityRecord & WeeklySnapshot schemas
-│   ├── intervals_client.py        # Intervals.icu REST client, TZ normalization & outlier filter
-│   ├── biometric_analyzer.py      # Readiness, 30d baselines, WoW/MoM, 5-Zone HR & recovery lag
-│   ├── storage.py                 # SQLite WAL store, quick_check recovery & migrations
-│   ├── drive_exporter.py          # Atomic Markdown/JSON exports & Google Drive update sync
-│   ├── report_renderer.py         # Pure Markdown report renderer (weekly & monthly tables)
-│   ├── mcp_server.py              # FastMCP server (5 Tools, 2 Resources, 2 Prompts)
-│   ├── dashboard.py               # FastAPI API & standalone HTML exporter
-│   ├── templates/
-│   │   └── dashboard.html         # Chart.js + Tailwind dashboard UI template
-│   ├── swim_debugger.py           # Optional binary .FIT pool-lap split-pair cleaner
-│   └── main.py                    # CLI entry point (--mock, --dry-run, --include-monthly)
-├── tests/
-│   ├── test_biometric_analyzer.py # Readiness, WoW/MoM, DB recovery & Drive retry tests
-│   ├── test_mcp_and_dashboard.py  # FastMCP tools, stdio JSON-RPC, staleness & XSS tests
-│   └── test_swim_debugger.py      # Binary .FIT parsing, split-pair merge & edge cases
-├── Dockerfile
-├── docker-compose.yml
-├── pyproject.toml
-├── README.md
-├── README.vi.md
-└── LICENSE
-```
+> **Live Smartwatch Setup & Environment Variables:** Copy `.env.example` to `.env` (gitignored) and set `INTERVALS_ATHLETE_ID` + `INTERVALS_API_KEY`. Full configuration and schema details are documented in [`docs/SYSTEM_SPEC_AND_QA_STRATEGY.md`](./docs/SYSTEM_SPEC_AND_QA_STRATEGY.md).
 
 ---
 
 ## License
 
-Released under the [MIT License](./LICENSE). Copyright (c) 2026 [Nguyen Duc Duy](https://github.com/duynguyen1012) · [LinkedIn](https://www.linkedin.com/in/ducduynguyen1012).
+Released under the [MIT License](./LICENSE). Built & tested by **Nguyen Duc Duy** (*Python Backend / System Engineer & QA Automation* · [@duynguyen1012](https://github.com/duynguyen1012) · [LinkedIn](https://www.linkedin.com/in/ducduynguyen1012)).

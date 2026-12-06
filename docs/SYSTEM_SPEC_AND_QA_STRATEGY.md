@@ -1,6 +1,6 @@
 # System Specification, Data Architecture & QA Strategy
 
-> **Document Role:** Technical Business Analysis (BA) & Quality Assurance (QA) Engineering Spec  
+> **Document Role:** System Architecture, Data Engineering & QA Specification  
 > **System:** Biometric & Multi-Sport ETL Pipeline (`biometric-etl`)  
 > **Author:** Nguyen Duc Duy
 

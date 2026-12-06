@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Biometric ETL — FastAPI OpenAPI / Swagger Docs</title>
+  <link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5.17.14/swagger-ui.css" />
+  <style>
+    body { margin: 0; background: #f8fafc; font-family: system-ui, -apple-system, sans-serif; }
+    .top-banner {
+      background: #0f172a; color: #f8fafc; padding: 14px 24px;
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
+      border-bottom: 1px solid #1e293b;
+    }
+    .top-banner h1 { margin: 0; font-size: 16px; font-weight: 700; }
+    .top-banner p { margin: 2px 0 0; font-size: 13px; color: #94a3b8; }
+    .top-banner a {
+      color: #38bdf8; text-decoration: none; font-size: 13px; font-weight: 600;
+      border: 1px solid #334155; padding: 6px 12px; border-radius: 6px;
+    }
+    .top-banner a:hover { background: #1e293b; }
+    .docker-bar {
+      background: #eff6ff; color: #1e3a8a; padding: 10px 24px; font-size: 13px;
+      border-bottom: 1px solid #bfdbfe;
+    }
+    .docker-bar code {
+      background: #dbeafe; padding: 2px 6px; border-radius: 4px; font-family: ui-monospace, monospace;
+    }
+  </style>
+</head>
+<body>
+  <div class="top-banner">
+    <div>
+      <h1>Biometric &amp; Multi-Sport Analytics API (OpenAPI 3.1)</h1>
+      <p>Generated directly from FastAPI + Pydantic v2 schemas (`src/dashboard.py`)</p>
+    </div>
+    <div style="display:flex;gap:10px;">
+      <a href="./index.html">← Live Demo Dashboard</a>
+      <a href="./openapi.json" target="_blank" rel="noopener">Raw openapi.json</a>
+      <a href="https://github.com/duynguyen1012/biometric-etl" target="_blank" rel="noopener">GitHub Repo</a>
+    </div>
+  </div>
+  <div class="docker-bar">
+    Run live interactive API locally in 1 command (zero Python setup):
+    <code>docker run --rm -p 8000:8000 -e BIOMETRIC_MOCK_MODE=true ghcr.io/duynguyen1012/biometric-etl:latest uvicorn src.dashboard:app --host 0.0.0.0 --port 8000</code>
+  </div>
+  <div id="swagger-ui"></div>
+  <script src="https://unpkg.com/swagger-ui-dist@5.17.14/swagger-ui-bundle.js"></script>
+  <script>
+    window.ui = SwaggerUIBundle({
+      url: './openapi.json',
+      dom_id: '#swagger-ui',
+      deepLinking: true,
+      presets: [SwaggerUIBundle.presets.apis, SwaggerUIBundle.SwaggerUIStandalonePreset],
+      layout: 'BaseLayout'
+    });
+  </script>
+</body>
+</html>

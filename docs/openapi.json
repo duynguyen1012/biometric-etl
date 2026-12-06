@@ -1,0 +1,2077 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Biometric & Multi-Sport Analytics API",
+    "description": "REST API powering physiological readiness (`0-100`), 30-day Z-score baselines, Banister `CTL/ATL/TSB/ACWR` curves, 5-zone HR polarization, and multi-sport `WoW`/`MoM` KPIs.",
+    "version": "3.2.0"
+  },
+  "paths": {
+    "/api/health": {
+      "get": {
+        "tags": [
+          "Observability"
+        ],
+        "summary": "Liveness & SQLite integrity health check",
+        "operationId": "health_check_api_health_get",
+        "parameters": [
+          {
+            "name": "detailed",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Detailed"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Health Check Api Health Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/dashboard": {
+      "get": {
+        "tags": [
+          "Analytics"
+        ],
+        "summary": "Fetch complete multi-sport & biometric KPI snapshot",
+        "operationId": "get_dashboard_data_api_dashboard_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DashboardPayload"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/": {
+      "get": {
+        "tags": [
+          "UI"
+        ],
+        "summary": "Serve interactive single-page analytics dashboard",
+        "operationId": "serve_dashboard_ui__get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "ActivityRecord": {
+        "properties": {
+          "activity_id": {
+            "type": "string",
+            "title": "Activity Id"
+          },
+          "start_date_local": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Start Date Local"
+          },
+          "activity_date": {
+            "type": "string",
+            "format": "date",
+            "title": "Activity Date"
+          },
+          "type": {
+            "type": "string",
+            "title": "Type"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "default": "Workout"
+          },
+          "moving_time_sec": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Moving Time Sec",
+            "default": 0.0
+          },
+          "distance_m": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Distance M"
+          },
+          "calories": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Calories"
+          },
+          "avg_hr": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avg Hr"
+          },
+          "max_hr": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Hr"
+          },
+          "icu_training_load": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Icu Training Load"
+          },
+          "trimp": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trimp"
+          },
+          "hr_zone_sec": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Hr Zone Sec",
+            "description": "5-zone HR duration in seconds [Z1, Z2, Z3, Z4, Z5]"
+          }
+        },
+        "type": "object",
+        "required": [
+          "activity_id",
+          "start_date_local",
+          "activity_date",
+          "type"
+        ],
+        "title": "ActivityRecord",
+        "description": "Universal multi-sport workout record stored in `activities_all`."
+      },
+      "CleanedSwimSession": {
+        "properties": {
+          "activity_id": {
+            "type": "string",
+            "title": "Activity Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "default": "Pool Swim"
+          },
+          "start_time": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Start Time"
+          },
+          "session_date": {
+            "type": "string",
+            "format": "date",
+            "title": "Session Date"
+          },
+          "pool_length_m": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Pool Length M",
+            "default": 25.0
+          },
+          "primary_stroke": {
+            "type": "string",
+            "title": "Primary Stroke",
+            "default": "unknown"
+          },
+          "data_source": {
+            "type": "string",
+            "enum": [
+              "fit_file",
+              "api_fallback",
+              "mock"
+            ],
+            "title": "Data Source",
+            "default": "fit_file"
+          },
+          "raw_distance_m": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Raw Distance M"
+          },
+          "raw_moving_time_sec": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Raw Moving Time Sec"
+          },
+          "raw_laps_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Raw Laps Count"
+          },
+          "valid_laps_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Valid Laps Count"
+          },
+          "phantom_laps_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Phantom Laps Count"
+          },
+          "rest_laps_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Rest Laps Count",
+            "default": 0
+          },
+          "true_distance_m": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "True Distance M"
+          },
+          "distance_error_m": {
+            "type": "number",
+            "title": "Distance Error M",
+            "default": 0.0
+          },
+          "true_moving_time_sec": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "True Moving Time Sec"
+          },
+          "true_pace_per_100m_sec": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "True Pace Per 100M Sec"
+          },
+          "true_pace_per_100m_str": {
+            "type": "string",
+            "title": "True Pace Per 100M Str",
+            "default": "N/A"
+          },
+          "true_strokes_per_25m": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "True Strokes Per 25M"
+          },
+          "true_swolf": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "True Swolf"
+          },
+          "avg_hr_bpm": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avg Hr Bpm"
+          },
+          "max_hr_bpm": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Hr Bpm"
+          },
+          "training_load": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Training Load"
+          },
+          "laps": {
+            "items": {
+              "$ref": "#/components/schemas/RawSwimLap"
+            },
+            "type": "array",
+            "title": "Laps"
+          },
+          "phantom_laps": {
+            "items": {
+              "$ref": "#/components/schemas/RawSwimLap"
+            },
+            "type": "array",
+            "title": "Phantom Laps"
+          },
+          "debug_notes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Debug Notes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "activity_id",
+          "start_time",
+          "session_date",
+          "raw_distance_m",
+          "raw_moving_time_sec",
+          "raw_laps_count",
+          "valid_laps_count",
+          "phantom_laps_count",
+          "true_distance_m",
+          "true_moving_time_sec"
+        ],
+        "title": "CleanedSwimSession",
+        "description": "Swim workout session after filtering phantom laps and recalculating true metrics."
+      },
+      "DashboardPayload": {
+        "properties": {
+          "is_demo": {
+            "type": "boolean",
+            "title": "Is Demo",
+            "default": false
+          },
+          "status_summary_en": {
+            "type": "string",
+            "title": "Status Summary En",
+            "default": ""
+          },
+          "month_curr_label_en": {
+            "type": "string",
+            "title": "Month Curr Label En",
+            "default": "Current 30d"
+          },
+          "month_prev_label_en": {
+            "type": "string",
+            "title": "Month Prev Label En",
+            "default": "Prior 30d"
+          },
+          "snapshot": {
+            "$ref": "#/components/schemas/WeeklySnapshot"
+          },
+          "rhr_baseline_30d": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rhr Baseline 30D"
+          },
+          "sleep_hours_baseline_30d": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sleep Hours Baseline 30D"
+          },
+          "wellness_30d_series": {
+            "items": {
+              "$ref": "#/components/schemas/WellnessTrendPoint"
+            },
+            "type": "array",
+            "title": "Wellness 30D Series"
+          },
+          "banister_60d_series": {
+            "items": {
+              "$ref": "#/components/schemas/WellnessTrendPoint"
+            },
+            "type": "array",
+            "title": "Banister 60D Series"
+          },
+          "recent_workouts": {
+            "items": {
+              "$ref": "#/components/schemas/ActivityRecord"
+            },
+            "type": "array",
+            "title": "Recent Workouts"
+          },
+          "swim_audit_series": {
+            "items": {
+              "$ref": "#/components/schemas/SwimAuditPoint"
+            },
+            "type": "array",
+            "title": "Swim Audit Series"
+          }
+        },
+        "type": "object",
+        "required": [
+          "snapshot"
+        ],
+        "title": "DashboardPayload",
+        "description": "Validated API response schema powering both live FastAPI UI and static demo HTML."
+      },
+      "HRZoneDistribution": {
+        "properties": {
+          "z1_min": {
+            "type": "number",
+            "title": "Z1 Min",
+            "default": 0.0
+          },
+          "z2_min": {
+            "type": "number",
+            "title": "Z2 Min",
+            "default": 0.0
+          },
+          "z3_min": {
+            "type": "number",
+            "title": "Z3 Min",
+            "default": 0.0
+          },
+          "z4_min": {
+            "type": "number",
+            "title": "Z4 Min",
+            "default": 0.0
+          },
+          "z5_min": {
+            "type": "number",
+            "title": "Z5 Min",
+            "default": 0.0
+          },
+          "total_tracked_min": {
+            "type": "number",
+            "title": "Total Tracked Min",
+            "default": 0.0
+          },
+          "low_aerobic_pct": {
+            "type": "number",
+            "title": "Low Aerobic Pct",
+            "default": 0.0
+          },
+          "moderate_tempo_pct": {
+            "type": "number",
+            "title": "Moderate Tempo Pct",
+            "default": 0.0
+          },
+          "high_anaerobic_pct": {
+            "type": "number",
+            "title": "High Anaerobic Pct",
+            "default": 0.0
+          },
+          "polarization_status": {
+            "type": "string",
+            "title": "Polarization Status",
+            "default": "NO_ZONE_DATA"
+          },
+          "polarization_note_vi": {
+            "type": "string",
+            "title": "Polarization Note Vi",
+            "default": "Ch\u01b0a c\u00f3 d\u1eef li\u1ec7u ph\u00e2n v\u00f9ng nh\u1ecbp tim Z1\u2013Z5."
+          },
+          "polarization_note_en": {
+            "type": "string",
+            "title": "Polarization Note En",
+            "default": "No 5-zone heart rate telemetry recorded in this window."
+          }
+        },
+        "type": "object",
+        "title": "HRZoneDistribution",
+        "description": "Aggregated 5-zone cardiovascular distribution & 80/20 polarization breakdown."
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
+      },
+      "MetricComparison": {
+        "properties": {
+          "metric_name": {
+            "type": "string",
+            "title": "Metric Name"
+          },
+          "unit": {
+            "type": "string",
+            "title": "Unit"
+          },
+          "avg_7d": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avg 7D"
+          },
+          "avg_prev_7d": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avg Prev 7D"
+          },
+          "wow_delta_abs": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wow Delta Abs"
+          },
+          "wow_delta_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wow Delta Pct"
+          },
+          "avg_30d": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avg 30D"
+          },
+          "std_30d": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Std 30D"
+          },
+          "delta_abs": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Delta Abs"
+          },
+          "delta_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Delta Pct"
+          },
+          "z_score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Z Score"
+          },
+          "days_7d": {
+            "type": "integer",
+            "title": "Days 7D",
+            "default": 0
+          },
+          "days_prev_7d": {
+            "type": "integer",
+            "title": "Days Prev 7D",
+            "default": 0
+          },
+          "days_30d": {
+            "type": "integer",
+            "title": "Days 30D",
+            "default": 0
+          },
+          "interpretation": {
+            "type": "string",
+            "title": "Interpretation",
+            "default": "Ch\u01b0a \u0111\u1ee7 d\u1eef li\u1ec7u"
+          }
+        },
+        "type": "object",
+        "required": [
+          "metric_name",
+          "unit"
+        ],
+        "title": "MetricComparison",
+        "description": "Wellness metric comparison across This Week (7d), Prev Week (WoW), and 30d Rolling Baseline."
+      },
+      "MonthlyMetricComparison": {
+        "properties": {
+          "metric_name": {
+            "type": "string",
+            "title": "Metric Name"
+          },
+          "unit": {
+            "type": "string",
+            "title": "Unit"
+          },
+          "avg_curr_month": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avg Curr Month"
+          },
+          "avg_prev_month": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avg Prev Month"
+          },
+          "mom_delta_abs": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mom Delta Abs"
+          },
+          "mom_delta_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mom Delta Pct"
+          },
+          "days_curr": {
+            "type": "integer",
+            "title": "Days Curr",
+            "default": 0
+          },
+          "days_prev": {
+            "type": "integer",
+            "title": "Days Prev",
+            "default": 0
+          },
+          "interpretation": {
+            "type": "string",
+            "title": "Interpretation",
+            "default": "Ch\u01b0a \u0111\u1ee7 d\u1eef li\u1ec7u"
+          }
+        },
+        "type": "object",
+        "required": [
+          "metric_name",
+          "unit"
+        ],
+        "title": "MonthlyMetricComparison",
+        "description": "Month-over-Month (MoM) wellness comparison."
+      },
+      "MultiSportPeriodComparison": {
+        "properties": {
+          "sessions_curr": {
+            "type": "integer",
+            "title": "Sessions Curr",
+            "default": 0
+          },
+          "sessions_prev": {
+            "type": "integer",
+            "title": "Sessions Prev",
+            "default": 0
+          },
+          "sessions_delta": {
+            "type": "integer",
+            "title": "Sessions Delta",
+            "default": 0
+          },
+          "active_days_curr": {
+            "type": "integer",
+            "title": "Active Days Curr",
+            "default": 0
+          },
+          "active_days_prev": {
+            "type": "integer",
+            "title": "Active Days Prev",
+            "default": 0
+          },
+          "duration_min_curr": {
+            "type": "number",
+            "title": "Duration Min Curr",
+            "default": 0.0
+          },
+          "duration_min_prev": {
+            "type": "number",
+            "title": "Duration Min Prev",
+            "default": 0.0
+          },
+          "duration_delta_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration Delta Pct"
+          },
+          "calories_curr": {
+            "type": "number",
+            "title": "Calories Curr",
+            "default": 0.0
+          },
+          "calories_prev": {
+            "type": "number",
+            "title": "Calories Prev",
+            "default": 0.0
+          },
+          "calories_delta_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Calories Delta Pct"
+          },
+          "load_curr": {
+            "type": "number",
+            "title": "Load Curr",
+            "default": 0.0
+          },
+          "load_prev": {
+            "type": "number",
+            "title": "Load Prev",
+            "default": 0.0
+          },
+          "load_delta_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Load Delta Pct"
+          },
+          "by_sport": {
+            "items": {
+              "$ref": "#/components/schemas/SportGroupComparison"
+            },
+            "type": "array",
+            "title": "By Sport"
+          }
+        },
+        "type": "object",
+        "title": "MultiSportPeriodComparison",
+        "description": "Complete multi-sport aggregation & period-over-period comparison (WoW or MoM)."
+      },
+      "RawSwimLap": {
+        "properties": {
+          "lap_index": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Lap Index",
+            "description": "1-based sequential length index"
+          },
+          "start_time": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start Time"
+          },
+          "is_active": {
+            "type": "boolean",
+            "title": "Is Active",
+            "default": true
+          },
+          "distance_m": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Distance M",
+            "default": 25.0
+          },
+          "duration_sec": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Duration Sec"
+          },
+          "strokes": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Strokes"
+          },
+          "stroke_type": {
+            "type": "string",
+            "title": "Stroke Type",
+            "default": "freestyle"
+          },
+          "avg_cadence_spm": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avg Cadence Spm"
+          },
+          "avg_hr_bpm": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avg Hr Bpm"
+          },
+          "is_phantom": {
+            "type": "boolean",
+            "title": "Is Phantom",
+            "default": false
+          },
+          "anomaly_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Anomaly Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "lap_index",
+          "duration_sec"
+        ],
+        "title": "RawSwimLap",
+        "description": "Individual 25m pool length parsed from Huawei Watch .fit file."
+      },
+      "RecoveryCorrelationSummary": {
+        "properties": {
+          "sample_pairs": {
+            "type": "integer",
+            "title": "Sample Pairs",
+            "default": 0
+          },
+          "avg_next_rhr_after_hard_day": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avg Next Rhr After Hard Day"
+          },
+          "avg_next_rhr_after_easy_day": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avg Next Rhr After Easy Day"
+          },
+          "hard_day_rhr_delta_bpm": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hard Day Rhr Delta Bpm"
+          },
+          "late_workouts_count_30d": {
+            "type": "integer",
+            "title": "Late Workouts Count 30D",
+            "default": 0
+          },
+          "avg_sleep_score_after_late_workout": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avg Sleep Score After Late Workout"
+          },
+          "avg_sleep_score_baseline": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avg Sleep Score Baseline"
+          },
+          "insight_vi": {
+            "type": "string",
+            "title": "Insight Vi",
+            "default": "Ch\u01b0a \u0111\u1ee7 c\u1eb7p ng\u00e0y li\u00ean ti\u1ebfp \u0111\u1ec3 \u01b0\u1edbc l\u01b0\u1ee3ng ph\u1ea3n \u1ee9ng ph\u1ee5c h\u1ed3i c\u00e1 nh\u00e2n."
+          },
+          "insight_en": {
+            "type": "string",
+            "title": "Insight En",
+            "default": "Insufficient paired historical days to estimate personal recovery lag."
+          }
+        },
+        "type": "object",
+        "title": "RecoveryCorrelationSummary",
+        "description": "Personalized lag impact of training load & evening workouts on next-day RHR & Sleep."
+      },
+      "RecoveryStatus": {
+        "type": "string",
+        "enum": [
+          "OPTIMAL",
+          "NORMAL",
+          "STRAINED",
+          "RED_FLAG",
+          "INSUFFICIENT_DATA"
+        ],
+        "title": "RecoveryStatus",
+        "description": "Autonomic, sleep & training-load recovery classification for readiness."
+      },
+      "SportGroupComparison": {
+        "properties": {
+          "sport_group": {
+            "type": "string",
+            "title": "Sport Group"
+          },
+          "sessions_curr": {
+            "type": "integer",
+            "title": "Sessions Curr",
+            "default": 0
+          },
+          "sessions_prev": {
+            "type": "integer",
+            "title": "Sessions Prev",
+            "default": 0
+          },
+          "duration_min_curr": {
+            "type": "number",
+            "title": "Duration Min Curr",
+            "default": 0.0
+          },
+          "duration_min_prev": {
+            "type": "number",
+            "title": "Duration Min Prev",
+            "default": 0.0
+          },
+          "duration_delta_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration Delta Pct"
+          },
+          "duration_share_pct": {
+            "type": "number",
+            "title": "Duration Share Pct",
+            "default": 0.0
+          },
+          "distance_km_curr": {
+            "type": "number",
+            "title": "Distance Km Curr",
+            "default": 0.0
+          },
+          "distance_km_prev": {
+            "type": "number",
+            "title": "Distance Km Prev",
+            "default": 0.0
+          },
+          "calories_curr": {
+            "type": "number",
+            "title": "Calories Curr",
+            "default": 0.0
+          },
+          "calories_prev": {
+            "type": "number",
+            "title": "Calories Prev",
+            "default": 0.0
+          },
+          "calories_delta_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Calories Delta Pct"
+          },
+          "load_curr": {
+            "type": "number",
+            "title": "Load Curr",
+            "default": 0.0
+          },
+          "load_prev": {
+            "type": "number",
+            "title": "Load Prev",
+            "default": 0.0
+          },
+          "load_delta_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Load Delta Pct"
+          },
+          "load_share_pct": {
+            "type": "number",
+            "title": "Load Share Pct",
+            "default": 0.0
+          },
+          "avg_hr_curr": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avg Hr Curr"
+          },
+          "max_hr_curr": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Hr Curr"
+          }
+        },
+        "type": "object",
+        "required": [
+          "sport_group"
+        ],
+        "title": "SportGroupComparison",
+        "description": "Aggregated workout stats for a single sport category across current vs previous period."
+      },
+      "SwimAuditPoint": {
+        "properties": {
+          "activity_id": {
+            "type": "string",
+            "title": "Activity Id"
+          },
+          "date_label": {
+            "type": "string",
+            "title": "Date Label"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "stroke": {
+            "type": "string",
+            "title": "Stroke"
+          },
+          "raw_distance_m": {
+            "type": "number",
+            "title": "Raw Distance M"
+          },
+          "true_distance_m": {
+            "type": "number",
+            "title": "True Distance M"
+          },
+          "phantom_laps": {
+            "type": "integer",
+            "title": "Phantom Laps"
+          },
+          "merged_pairs": {
+            "type": "integer",
+            "title": "Merged Pairs"
+          },
+          "raw_pace_str": {
+            "type": "string",
+            "title": "Raw Pace Str"
+          },
+          "true_pace_str": {
+            "type": "string",
+            "title": "True Pace Str"
+          },
+          "true_strokes_per_25m": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "True Strokes Per 25M"
+          },
+          "true_swolf": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "True Swolf"
+          },
+          "avg_hr_bpm": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avg Hr Bpm"
+          }
+        },
+        "type": "object",
+        "required": [
+          "activity_id",
+          "date_label",
+          "name",
+          "stroke",
+          "raw_distance_m",
+          "true_distance_m",
+          "phantom_laps",
+          "merged_pairs",
+          "raw_pace_str",
+          "true_pace_str"
+        ],
+        "title": "SwimAuditPoint",
+        "description": "Data point for optional secondary .FIT Swim Denoising panel."
+      },
+      "SwimPeriodSummary": {
+        "properties": {
+          "sessions_count": {
+            "type": "integer",
+            "title": "Sessions Count",
+            "default": 0
+          },
+          "raw_total_distance_m": {
+            "type": "number",
+            "title": "Raw Total Distance M",
+            "default": 0.0
+          },
+          "true_total_distance_m": {
+            "type": "number",
+            "title": "True Total Distance M",
+            "default": 0.0
+          },
+          "phantom_distance_removed_m": {
+            "type": "number",
+            "title": "Phantom Distance Removed M",
+            "default": 0.0
+          },
+          "phantom_laps_removed": {
+            "type": "integer",
+            "title": "Phantom Laps Removed",
+            "default": 0
+          },
+          "total_moving_time_sec": {
+            "type": "number",
+            "title": "Total Moving Time Sec",
+            "default": 0.0
+          },
+          "avg_true_pace_per_100m_sec": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avg True Pace Per 100M Sec"
+          },
+          "avg_true_pace_per_100m_str": {
+            "type": "string",
+            "title": "Avg True Pace Per 100M Str",
+            "default": "N/A"
+          },
+          "avg_true_strokes_per_25m": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avg True Strokes Per 25M"
+          },
+          "avg_true_swolf": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avg True Swolf"
+          },
+          "total_training_load": {
+            "type": "number",
+            "title": "Total Training Load",
+            "default": 0.0
+          }
+        },
+        "type": "object",
+        "title": "SwimPeriodSummary",
+        "description": "Aggregated swim volume and efficiency metrics over a date window."
+      },
+      "TrainingLoadSnapshot": {
+        "properties": {
+          "latest_ctl": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latest Ctl"
+          },
+          "latest_atl": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latest Atl"
+          },
+          "latest_tsb": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latest Tsb"
+          },
+          "latest_acwr": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latest Acwr"
+          },
+          "latest_ramp_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latest Ramp Rate"
+          },
+          "latest_vo2max": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latest Vo2Max"
+          },
+          "latest_weight_kg": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latest Weight Kg"
+          },
+          "weekly_monotony": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Weekly Monotony"
+          },
+          "weekly_strain": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Weekly Strain"
+          },
+          "max_consecutive_hard_days": {
+            "type": "integer",
+            "title": "Max Consecutive Hard Days",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "title": "TrainingLoadSnapshot",
+        "description": "Latest Banister impulse-response & Foster monotony/strain snapshot."
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
+      },
+      "WeeklySnapshot": {
+        "properties": {
+          "generated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Generated At"
+          },
+          "timezone_name": {
+            "type": "string",
+            "title": "Timezone Name",
+            "default": "Asia/Ho_Chi_Minh"
+          },
+          "as_of_date": {
+            "type": "string",
+            "format": "date",
+            "title": "As Of Date"
+          },
+          "is_first_monday_of_month": {
+            "type": "boolean",
+            "title": "Is First Monday Of Month",
+            "default": false
+          },
+          "month_comparison_mode": {
+            "type": "string",
+            "enum": [
+              "CALENDAR_MONTH",
+              "ROLLING_30D"
+            ],
+            "title": "Month Comparison Mode",
+            "default": "ROLLING_30D"
+          },
+          "window_7d_start": {
+            "type": "string",
+            "format": "date",
+            "title": "Window 7D Start"
+          },
+          "window_prev_7d_start": {
+            "type": "string",
+            "format": "date",
+            "title": "Window Prev 7D Start"
+          },
+          "window_prev_7d_end": {
+            "type": "string",
+            "format": "date",
+            "title": "Window Prev 7D End"
+          },
+          "window_30d_start": {
+            "type": "string",
+            "format": "date",
+            "title": "Window 30D Start"
+          },
+          "month_curr_label": {
+            "type": "string",
+            "title": "Month Curr Label",
+            "default": ""
+          },
+          "month_curr_start": {
+            "type": "string",
+            "format": "date",
+            "title": "Month Curr Start"
+          },
+          "month_curr_end": {
+            "type": "string",
+            "format": "date",
+            "title": "Month Curr End"
+          },
+          "month_prev_label": {
+            "type": "string",
+            "title": "Month Prev Label",
+            "default": ""
+          },
+          "month_prev_start": {
+            "type": "string",
+            "format": "date",
+            "title": "Month Prev Start"
+          },
+          "month_prev_end": {
+            "type": "string",
+            "format": "date",
+            "title": "Month Prev End"
+          },
+          "recovery_status": {
+            "$ref": "#/components/schemas/RecoveryStatus"
+          },
+          "recovery_score": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Recovery Score"
+          },
+          "status_flags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Status Flags"
+          },
+          "status_summary_vi": {
+            "type": "string",
+            "title": "Status Summary Vi"
+          },
+          "training_load": {
+            "$ref": "#/components/schemas/TrainingLoadSnapshot"
+          },
+          "hr_zones_7d": {
+            "$ref": "#/components/schemas/HRZoneDistribution"
+          },
+          "hr_zones_curr_month": {
+            "$ref": "#/components/schemas/HRZoneDistribution"
+          },
+          "recovery_correlation": {
+            "$ref": "#/components/schemas/RecoveryCorrelationSummary"
+          },
+          "unavailable_metrics": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Unavailable Metrics"
+          },
+          "biometric_baselines": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/MetricComparison"
+            },
+            "type": "object",
+            "title": "Biometric Baselines"
+          },
+          "monthly_biometrics": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/MonthlyMetricComparison"
+            },
+            "type": "object",
+            "title": "Monthly Biometrics"
+          },
+          "multisport_wow": {
+            "$ref": "#/components/schemas/MultiSportPeriodComparison"
+          },
+          "multisport_mom": {
+            "$ref": "#/components/schemas/MultiSportPeriodComparison"
+          },
+          "swim_summary_7d": {
+            "$ref": "#/components/schemas/SwimPeriodSummary"
+          },
+          "swim_summary_30d": {
+            "$ref": "#/components/schemas/SwimPeriodSummary"
+          },
+          "swim_summary_curr_month": {
+            "$ref": "#/components/schemas/SwimPeriodSummary"
+          },
+          "swim_summary_prev_month": {
+            "$ref": "#/components/schemas/SwimPeriodSummary"
+          },
+          "wellness_7d": {
+            "items": {
+              "$ref": "#/components/schemas/Wellness"
+            },
+            "type": "array",
+            "title": "Wellness 7D"
+          },
+          "activities_7d": {
+            "items": {
+              "$ref": "#/components/schemas/ActivityRecord"
+            },
+            "type": "array",
+            "title": "Activities 7D"
+          },
+          "highlighted_activities_7d": {
+            "items": {
+              "$ref": "#/components/schemas/ActivityRecord"
+            },
+            "type": "array",
+            "title": "Highlighted Activities 7D"
+          },
+          "swim_sessions_7d": {
+            "items": {
+              "$ref": "#/components/schemas/CleanedSwimSession"
+            },
+            "type": "array",
+            "title": "Swim Sessions 7D"
+          }
+        },
+        "type": "object",
+        "required": [
+          "generated_at",
+          "as_of_date",
+          "window_7d_start",
+          "window_prev_7d_start",
+          "window_prev_7d_end",
+          "window_30d_start",
+          "month_curr_start",
+          "month_curr_end",
+          "month_prev_start",
+          "month_prev_end",
+          "recovery_status",
+          "recovery_score",
+          "status_summary_vi",
+          "swim_summary_7d",
+          "swim_summary_30d"
+        ],
+        "title": "WeeklySnapshot",
+        "description": "Complete holistic health, multi-sport WoW/MoM, and swim-debug snapshot."
+      },
+      "Wellness": {
+        "properties": {
+          "date": {
+            "type": "string",
+            "format": "date",
+            "title": "Date"
+          },
+          "rhr_bpm": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 220.0,
+                "minimum": 25.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rhr Bpm",
+            "description": "Resting heart rate in bpm"
+          },
+          "sleep_total_min": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1440.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sleep Total Min",
+            "description": "Total sleep duration in minutes"
+          },
+          "sleep_score": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 100.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sleep Score",
+            "description": "Huawei/Intervals sleep score (0-100)"
+          },
+          "sleep_quality": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 4.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sleep Quality",
+            "description": "Intervals.icu sleep quality (1=Great, 2=Good, 3=Avg, 4=Poor)"
+          },
+          "steps": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Steps",
+            "description": "Daily step count"
+          },
+          "vo2max": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 100.0,
+                "minimum": 10.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vo2Max",
+            "description": "Estimated VO2Max (ml/kg/min)"
+          },
+          "weight_kg": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 250.0,
+                "minimum": 20.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Weight Kg",
+            "description": "Body weight (kg)"
+          },
+          "ctl": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ctl",
+            "description": "Chronic Training Load / Fitness (42d)"
+          },
+          "atl": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Atl",
+            "description": "Acute Training Load / Fatigue (7d)"
+          },
+          "ramp_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ramp Rate",
+            "description": "Fitness ramp rate"
+          },
+          "hrv_ms": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 300.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hrv Ms"
+          },
+          "sleep_n3_min": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1440.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sleep N3 Min"
+          },
+          "sleep_rem_min": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1440.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sleep Rem Min"
+          },
+          "sleep_light_min": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1440.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sleep Light Min"
+          },
+          "spo2_pct": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 100.0,
+                "minimum": 50.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Spo2 Pct"
+          }
+        },
+        "type": "object",
+        "required": [
+          "date"
+        ],
+        "title": "Wellness",
+        "description": "Daily biometric, sleep & training load record from Huawei Health -> Intervals.icu."
+      },
+      "WellnessTrendPoint": {
+        "properties": {
+          "date": {
+            "type": "string",
+            "title": "Date"
+          },
+          "rhr_bpm": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rhr Bpm"
+          },
+          "sleep_hours": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sleep Hours"
+          },
+          "sleep_score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sleep Score"
+          },
+          "steps": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Steps"
+          },
+          "ctl": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ctl"
+          },
+          "atl": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Atl"
+          },
+          "tsb": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tsb"
+          }
+        },
+        "type": "object",
+        "required": [
+          "date"
+        ],
+        "title": "WellnessTrendPoint",
+        "description": "Daily point for 30-day RHR, Sleep, and 60-day Banister CTL/ATL/TSB charts."
+      }
+    }
+  },
+  "tags": [
+    {
+      "name": "Observability",
+      "description": "Container health & SQLite warehouse integrity probes."
+    },
+    {
+      "name": "Analytics",
+      "description": "Schema-validated multi-sport & wellness KPI payloads."
+    },
+    {
+      "name": "UI",
+      "description": "Interactive Chart.js single-page dashboard."
+    }
+  ]
+}
