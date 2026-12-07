@@ -16,15 +16,80 @@ SLEEP_QUALITY_LABELS: dict[int, str] = {
 }
 
 
-def classify_sport_group(raw_type: str) -> str:
-    """Map Intervals.icu / Huawei activity type into a clean multi-sport category."""
+HIGH_INTENSITY_RAW_TYPES: frozenset[str] = frozenset(
+    {"highintensityintervaltraining", "hiit", "crossfit", "circuittraining"}
+)
+HIIT_MIN_VALID_AVG_HR_BPM: float = 105.0
+HIIT_MAX_VALID_Z1_SHARE_PCT: float = 90.0
+WORKOUT_IDLE_GAP_MIN_SEC: float = 600.0
+WORKOUT_IDLE_RATIO_THRESHOLD: float = 1.5
+WORKOUT_IDLE_ABSOLUTE_SEC: float = 1800.0
+RHR_DAILY_OUTLIER_DELTA_BPM: float = 8.0
+
+
+def compute_z1_share_pct(hr_zone_sec: list[int] | None) -> float | None:
+    """Return Zone 1 duration share (%) when 5-zone telemetry is non-empty."""
+    if not hr_zone_sec:
+        return None
+    total = sum(max(0, int(z)) for z in hr_zone_sec)
+    if total <= 0:
+        return None
+    return round((max(0, int(hr_zone_sec[0])) / total) * 100.0, 1)
+
+
+def is_low_intensity_hiit_mismatch(
+    raw_type: str,
+    *,
+    name: str = "",
+    avg_hr: float | None = None,
+    hr_zone_sec: list[int] | None = None,
+) -> bool:
+    """Detect sessions labeled HIIT/high-intensity whose HR stays at resting/light levels."""
+    tl = (raw_type or "").strip().lower()
+    nl = (name or "").strip().lower()
+    if tl not in HIGH_INTENSITY_RAW_TYPES and "hiit" not in nl:
+        return False
+    z1_pct = compute_z1_share_pct(hr_zone_sec)
+    low_hr = avg_hr is not None and avg_hr < HIIT_MIN_VALID_AVG_HR_BPM
+    mostly_z1 = z1_pct is not None and z1_pct > HIIT_MAX_VALID_Z1_SHARE_PCT
+    return low_hr or mostly_z1
+
+
+def classify_sport_group(
+    raw_type: str,
+    *,
+    name: str = "",
+    avg_hr: float | None = None,
+    hr_zone_sec: list[int] | None = None,
+) -> str:
+    """Map Intervals.icu / Huawei activity type into a clean multi-sport category.
+
+    Separates Gym/Workout, Free Training, HIIT, and Other cleanly, and prevents
+    low-heart-rate sessions (`avg_hr < 105 bpm` or `> 90% Z1`) from inflating HIIT totals.
+    """
     t = (raw_type or "").strip()
     tl = t.lower()
     if tl in {"swim", "poolswim", "openwaterswim", "virtualswim"} or "swim" in tl:
         return "Bơi lội (Swim)"
-    if tl in {"weighttraining", "workout", "strength", "functionalstrength"}:
+    if tl in {"weighttraining", "workout", "strength", "functionalstrength", "gym"}:
         return "Gym / Kháng lực (Workout)"
-    if tl in {"highintensityintervaltraining", "hiit", "crossfit", "circuittraining"}:
+    if tl in {
+        "freetraining",
+        "freestyletraining",
+        "free_training",
+        "generaltraining",
+        "training",
+        "yoga",
+        "pilates",
+        "stretching",
+        "mobility",
+    }:
+        return "Tập tự do / Bổ trợ (Free Training)"
+    if tl in HIGH_INTENSITY_RAW_TYPES:
+        if is_low_intensity_hiit_mismatch(
+            t, name=name, avg_hr=avg_hr, hr_zone_sec=hr_zone_sec
+        ):
+            return "Tập tự do / Vận động nhẹ (Free Training)"
         return "HIIT / Cường độ cao"
     if tl in {"badminton", "tennis", "tabletennis", "pickleball", "racquetball", "squash"}:
         return "Cầu lông / Thể thao vợt"
@@ -139,6 +204,7 @@ class ActivityRecord(BaseModel):
     type: str
     name: str = "Workout"
     moving_time_sec: float = Field(default=0.0, ge=0.0)
+    elapsed_time_sec: float | None = Field(default=None, ge=0.0)
     distance_m: float | None = Field(default=None, ge=0.0)
     calories: float | None = Field(default=None, ge=0.0)
     avg_hr: float | None = Field(default=None, ge=0.0)
@@ -152,7 +218,12 @@ class ActivityRecord(BaseModel):
 
     @property
     def sport_group(self) -> str:
-        return classify_sport_group(self.type)
+        return classify_sport_group(
+            self.type,
+            name=self.name,
+            avg_hr=self.avg_hr,
+            hr_zone_sec=self.hr_zone_sec,
+        )
 
 
 class RawSwimLap(BaseModel):
@@ -369,6 +440,22 @@ class SwimPeriodSummary(BaseModel):
     total_training_load: float = 0.0
 
 
+class AnomalyAlert(BaseModel):
+    """Data-quality or physiological outlier alert surfaced in the weekly report."""
+
+    code: Literal[
+        "HIIT_LOW_INTENSITY_MISMATCH",
+        "WORKOUT_EXCESSIVE_IDLE_TIME",
+        "RHR_DAILY_OUTLIER_SPIKE",
+    ]
+    category: Literal["activity", "biometric"]
+    severity: Literal["warning", "outlier"] = "warning"
+    reference_id: str
+    timestamp_label: str
+    title: str
+    detail_vi: str
+
+
 class WeeklySnapshot(BaseModel):
     """Complete holistic health, multi-sport WoW/MoM, and swim-debug snapshot."""
 
@@ -427,3 +514,5 @@ class WeeklySnapshot(BaseModel):
     activities_7d: list[ActivityRecord] = Field(default_factory=list)
     highlighted_activities_7d: list[ActivityRecord] = Field(default_factory=list)
     swim_sessions_7d: list[CleanedSwimSession] = Field(default_factory=list)
+    anomaly_flags: list[str] = Field(default_factory=list)
+    anomaly_alerts: list[AnomalyAlert] = Field(default_factory=list)

@@ -11,19 +11,28 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from src.models import (
     ActivityRecord,
+    AnomalyAlert,
     CleanedSwimSession,
+    HIIT_MAX_VALID_Z1_SHARE_PCT,
+    HIIT_MIN_VALID_AVG_HR_BPM,
     HRZoneDistribution,
     MetricComparison,
     MonthlyMetricComparison,
     MultiSportPeriodComparison,
     RecoveryCorrelationSummary,
     RecoveryStatus,
+    RHR_DAILY_OUTLIER_DELTA_BPM,
     SportGroupComparison,
     SwimPeriodSummary,
     TrainingLoadSnapshot,
     WeeklySnapshot,
     Wellness,
+    WORKOUT_IDLE_ABSOLUTE_SEC,
+    WORKOUT_IDLE_GAP_MIN_SEC,
+    WORKOUT_IDLE_RATIO_THRESHOLD,
+    compute_z1_share_pct,
     format_pace_mmss,
+    is_low_intensity_hiit_mismatch,
 )
 
 VN_TZ_NAME = "Asia/Ho_Chi_Minh"
@@ -242,6 +251,104 @@ class BiometricAnalyzer:
             avg_true_swolf=avg_swolf,
             total_training_load=total_load,
         )
+
+    @staticmethod
+    def detect_anomalies(
+        wellness_7d: list[Wellness],
+        activities_7d: list[ActivityRecord],
+        baselines: dict[str, MetricComparison],
+    ) -> tuple[list[str], list[AnomalyAlert]]:
+        """Detect low-HR HIIT mode mismatches, excessive pause/idle gaps, and RHR > +8 bpm spikes."""
+        alerts: list[AnomalyAlert] = []
+        flags: list[str] = []
+
+        rhr_comp = baselines.get("rhr_bpm")
+        rhr_30d = rhr_comp.avg_30d if rhr_comp is not None else None
+        if rhr_30d is not None:
+            for w in sorted(wellness_7d, key=lambda x: x.date):
+                if w.rhr_bpm is None:
+                    continue
+                delta = round(w.rhr_bpm - rhr_30d, 1)
+                if delta > RHR_DAILY_OUTLIER_DELTA_BPM:
+                    if "RHR_DAILY_OUTLIER_SPIKE" not in flags:
+                        flags.append("RHR_DAILY_OUTLIER_SPIKE")
+                    alerts.append(
+                        AnomalyAlert(
+                            code="RHR_DAILY_OUTLIER_SPIKE",
+                            category="biometric",
+                            severity="outlier",
+                            reference_id=w.date.isoformat(),
+                            timestamp_label=w.date.isoformat(),
+                            title=f"RHR ngoại lai {w.rhr_bpm:.0f} bpm (+{delta:.1f} bpm vs nền 30d)",
+                            detail_vi=(
+                                f"Ngày `{w.date.isoformat()}` ghi nhận RHR `{w.rhr_bpm:.0f} bpm`, "
+                                f"vọt `+{delta:.1f} bpm` (vượt ngưỡng `+{RHR_DAILY_OUTLIER_DELTA_BPM:.0f} bpm`) "
+                                f"so với nền 30 ngày (`{rhr_30d:.1f} bpm`) — nghi nhiễu cảm biến khi ngủ "
+                                "hoặc phản ứng sinh lý cấp tính (thức khuya, mất nước, ốm nhẹ)."
+                            ),
+                        )
+                    )
+
+        for act in sorted(activities_7d, key=lambda a: a.start_date_local):
+            dt_label = act.start_date_local.strftime("%Y-%m-%d %H:%M")
+            dur_min = max(1, round(act.moving_time_sec / 60.0))
+
+            if is_low_intensity_hiit_mismatch(
+                act.type, name=act.name, avg_hr=act.avg_hr, hr_zone_sec=act.hr_zone_sec
+            ):
+                if "HIIT_LOW_INTENSITY_MISMATCH" not in flags:
+                    flags.append("HIIT_LOW_INTENSITY_MISMATCH")
+                z1_pct = compute_z1_share_pct(act.hr_zone_sec)
+                reasons: list[str] = []
+                if act.avg_hr is not None and act.avg_hr < HIIT_MIN_VALID_AVG_HR_BPM:
+                    reasons.append(f"HR TB `{act.avg_hr:.0f} bpm` < `{HIIT_MIN_VALID_AVG_HR_BPM:.0f} bpm`")
+                if z1_pct is not None and z1_pct > HIIT_MAX_VALID_Z1_SHARE_PCT:
+                    reasons.append(f"`{z1_pct:.1f}%` ở vùng `Z1` (> `{HIIT_MAX_VALID_Z1_SHARE_PCT:.0f}%`)")
+                alerts.append(
+                    AnomalyAlert(
+                        code="HIIT_LOW_INTENSITY_MISMATCH",
+                        category="activity",
+                        severity="warning",
+                        reference_id=act.activity_id,
+                        timestamp_label=dt_label,
+                        title=f"{act.name} ({dur_min}p, nhãn gốc {act.type})",
+                        detail_vi=(
+                            f"Buổi `{act.name}` (`{dt_label}`, `{dur_min}p`, nhãn gốc `{act.type}`) có "
+                            f"{' và '.join(reasons)} — nghi chọn nhầm chế độ tập trên đồng hồ hoặc quên tắt đồng hồ; "
+                            "đã tự động tách sang nhóm `Tập tự do / Vận động nhẹ (Free Training)`."
+                        ),
+                    )
+                )
+
+            if act.elapsed_time_sec is not None and act.moving_time_sec > 0:
+                idle_sec = act.elapsed_time_sec - act.moving_time_sec
+                ratio = act.elapsed_time_sec / act.moving_time_sec
+                if (
+                    idle_sec >= WORKOUT_IDLE_GAP_MIN_SEC and ratio >= WORKOUT_IDLE_RATIO_THRESHOLD
+                ) or idle_sec >= WORKOUT_IDLE_ABSOLUTE_SEC:
+                    if "WORKOUT_EXCESSIVE_IDLE_TIME" not in flags:
+                        flags.append("WORKOUT_EXCESSIVE_IDLE_TIME")
+                    alerts.append(
+                        AnomalyAlert(
+                            code="WORKOUT_EXCESSIVE_IDLE_TIME",
+                            category="activity",
+                            severity="warning",
+                            reference_id=act.activity_id,
+                            timestamp_label=dt_label,
+                            title=(
+                                f"{act.name} (elapsed {act.elapsed_time_sec / 60.0:.0f}p "
+                                f"vs moving {act.moving_time_sec / 60.0:.0f}p)"
+                            ),
+                            detail_vi=(
+                                f"Buổi `{act.name}` (`{dt_label}`) có `elapsed_time` "
+                                f"(`{act.elapsed_time_sec / 60.0:.0f}p`) chênh `+{idle_sec / 60.0:.0f}p` "
+                                f"(`{ratio:.2f}x`) so với `moving_time` (`{act.moving_time_sec / 60.0:.0f}p`) "
+                                "— nghi tạm dừng quá lâu hoặc quên kết thúc buổi tập trên đồng hồ."
+                            ),
+                        )
+                    )
+
+        return flags, alerts
 
     @staticmethod
     def summarize_multisport_comparison(
@@ -1062,6 +1169,9 @@ class BiometricAnalyzer:
             ),
             reverse=True,
         )[:8]
+        anomaly_flags, anomaly_alerts = self.detect_anomalies(
+            wellness_7d, reconciled_7d, baselines
+        )
 
         return WeeklySnapshot(
             generated_at=datetime.now(vn_tz),
@@ -1100,4 +1210,6 @@ class BiometricAnalyzer:
             activities_7d=reconciled_7d,
             highlighted_activities_7d=highlighted_7d,
             swim_sessions_7d=swim_7d,
+            anomaly_flags=anomaly_flags,
+            anomaly_alerts=anomaly_alerts,
         )

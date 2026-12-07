@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
-from src.models import ActivityRecord, MultiSportPeriodComparison, WeeklySnapshot
+from src.biometric_analyzer import BiometricAnalyzer, get_vn_timezone
+from src.models import (
+    ActivityRecord,
+    AnomalyAlert,
+    MultiSportPeriodComparison,
+    WeeklySnapshot,
+)
 
 def _md_safe_cell(text: str | None) -> str:
     """Sanitize user-editable strings (e.g., workout titles) so pipes or newlines never break Markdown tables."""
@@ -103,11 +109,71 @@ def _render_multisport_table(
     return lines
 
 
-def _render_highlighted_workouts(activities: list[ActivityRecord]) -> list[str]:
+def _format_synced_at_vn(snapshot: WeeklySnapshot) -> str:
+    """Format `generated_at` as `YYYY-MM-DD HH:MM +07:00` in Asia/Ho_Chi_Minh."""
+    vn_tz = get_vn_timezone()
+    gen_dt = (
+        snapshot.generated_at.astimezone(vn_tz)
+        if snapshot.generated_at.tzinfo is not None
+        else snapshot.generated_at.replace(tzinfo=vn_tz)
+    )
+    raw_off = gen_dt.strftime("%z")
+    tz_off = f"{raw_off[:3]}:{raw_off[3:]}" if len(raw_off) == 5 else "+07:00"
+    return f"{gen_dt.strftime('%Y-%m-%d %H:%M')} {tz_off}"
+
+
+def _render_anomaly_guard_section(
+    flags: list[str], alerts: list[AnomalyAlert], activities_7d: list[ActivityRecord]
+) -> list[str]:
+    """Render Activity & Biometric Anomaly Guard block when suspicious telemetry is detected."""
+    if not alerts:
+        return []
+
+    lines: list[str] = []
+    lines.append("## Kiểm Soát Chất Lượng Dữ Liệu (Activity & Biometric Anomaly Guard)")
+    lines.append("")
+    flag_badges = ", ".join(f"`{f}`" for f in flags) if flags else "`ANOMALY_DETECTED`"
+    lines.append(f"- **Cờ cảnh báo chất lượng dữ liệu:** {flag_badges} (`{len(alerts)}` mục cần lưu ý)")
+
+    rhr_alerts = [a for a in alerts if a.code == "RHR_DAILY_OUTLIER_SPIKE"]
+    hiit_alerts = [a for a in alerts if a.code == "HIIT_LOW_INTENSITY_MISMATCH"]
+    idle_alerts = [a for a in alerts if a.code == "WORKOUT_EXCESSIVE_IDLE_TIME"]
+
+    for alert in rhr_alerts:
+        lines.append(f"- **⚠️ Ngoại lai sinh trắc học (`{alert.code}`):** {alert.detail_vi}")
+
+    if hiit_alerts:
+        flagged_ids = {a.reference_id for a in hiit_alerts}
+        flagged_min = sum(a.moving_time_sec for a in activities_7d if a.activity_id in flagged_ids) / 60.0
+        lines.append(
+            f"- **⚠️ Cảnh báo chế độ tập / quên tắt đồng hồ (`HIIT_LOW_INTENSITY_MISMATCH` — "
+            f"`{len(hiit_alerts)} buổi`, tổng `{_fmt_hours_mins(flagged_min)}`):** "
+            "Các buổi dưới đây mang nhãn gốc `HIIT`/cường độ cao nhưng nhịp tim trung bình `< 105 bpm` "
+            "hoặc `> 90%` thời lượng ở vùng `Z1`; hệ thống đã tự động tách sang nhóm "
+            "`Tập tự do / Vận động nhẹ (Free Training)` để không làm sai lệch tải HIIT thực:"
+        )
+        for alert in hiit_alerts[:6]:
+            lines.append(f"  - {alert.detail_vi}")
+        if len(hiit_alerts) > 6:
+            lines.append(
+                f"  - _(... và `{len(hiit_alerts) - 6}` buổi tương tự khác trong cùng tuần đã được phân loại lại.)_"
+            )
+
+    for alert in idle_alerts:
+        lines.append(f"- **⚠️ Chênh lệch thời gian tạm dừng (`{alert.code}`):** {alert.detail_vi}")
+
+    lines.append("")
+    return lines
+
+
+def _render_highlighted_workouts(
+    activities: list[ActivityRecord], flagged_activity_ids: set[str] | None = None
+) -> list[str]:
     lines: list[str] = []
     if not activities:
         return lines
 
+    flagged_ids = flagged_activity_ids or set()
     lines.append("### 3.1. Nhật Ký Các Buổi Tập Nổi Bật Trong Tuần")
     lines.append("")
     lines.append(
@@ -122,8 +188,11 @@ def _render_highlighted_workouts(activities: list[ActivityRecord]) -> list[str]:
         cal_str = f"{act.calories:,.0f} kcal" if act.calories is not None else "—"
         hr_str = _fmt_hr_pair(act.avg_hr, act.max_hr)
         load_str = f"**{act.icu_training_load:.0f}**" if act.icu_training_load is not None else "—"
+        name_cell = _md_safe_cell(act.name)
+        if act.activity_id in flagged_ids:
+            name_cell = f"{name_cell} ⚠️"
         lines.append(
-            f"| `{dt_str}` | {_md_safe_cell(act.sport_group)} | {_md_safe_cell(act.name)} | {dur_str} "
+            f"| `{dt_str}` | {_md_safe_cell(act.sport_group)} | {name_cell} | {dur_str} "
             f"| {dist_str} | {cal_str} | {hr_str} | {load_str} |"
         )
     lines.append("")
@@ -132,11 +201,26 @@ def _render_highlighted_workouts(activities: list[ActivityRecord]) -> list[str]:
 
 def render_markdown_report(snapshot: WeeklySnapshot) -> str:
     """Render full Biometric & Multi-Sport Snapshot (with conditional Swim Audit)."""
+    anomaly_flags = list(snapshot.anomaly_flags)
+    anomaly_alerts = list(snapshot.anomaly_alerts)
+    if not anomaly_flags and not anomaly_alerts:
+        anomaly_flags, anomaly_alerts = BiometricAnalyzer.detect_anomalies(
+            snapshot.wellness_7d, snapshot.activities_7d, snapshot.biometric_baselines
+        )
+    rhr_outlier_dates = {
+        a.reference_id for a in anomaly_alerts if a.code == "RHR_DAILY_OUTLIER_SPIKE"
+    }
+    flagged_activity_ids = {
+        a.reference_id for a in anomaly_alerts if a.category == "activity"
+    }
+    synced_at_str = _format_synced_at_vn(snapshot)
+
     lines: list[str] = []
     lines.append(
         "# Báo Cáo Sức Khỏe Tổng Quan & Tập Luyện Đa Môn (Weekly Biometric & Multi-Sport Snapshot)"
     )
     lines.append("")
+    lines.append(f"- **Synced at: {synced_at_str}**")
     lines.append(
         f"- **`AS_OF_DATE` (`{snapshot.timezone_name}`):** `{snapshot.as_of_date.isoformat()}`"
     )
@@ -155,7 +239,14 @@ def render_markdown_report(snapshot: WeeklySnapshot) -> str:
     lines.append(
         f"- **Thời điểm kết xuất:** `{snapshot.generated_at.strftime('%Y-%m-%d %H:%M:%S %Z')}`"
     )
+    lines.append(
+        f"- **Trạng thái Anomaly Guard:** "
+        f"`{'CLEAN (0 cảnh báo)' if not anomaly_alerts else f'{len(anomaly_alerts)} CẢNH BÁO DỮ LIỆU'}`"
+    )
     lines.append("")
+    lines.extend(
+        _render_anomaly_guard_section(anomaly_flags, anomaly_alerts, snapshot.activities_7d)
+    )
 
     # =========================================================================
     # MỤC 1: Trạng thái Phục hồi, Điểm Sẵn sàng & Tải tập luyện tổng thể
@@ -233,9 +324,12 @@ def render_markdown_report(snapshot: WeeklySnapshot) -> str:
                 if w.ctl is not None and w.atl is not None
                 else "—"
             )
+            rhr_cell = _fmt_num(w.rhr_bpm, 0)
+            if w.date.isoformat() in rhr_outlier_dates and w.rhr_bpm is not None:
+                rhr_cell = f"{rhr_cell} ⚠️"
             cells = [
                 f"`{w.date.isoformat()}`",
-                _fmt_num(w.rhr_bpm, 0),
+                rhr_cell,
                 _fmt_num(w.sleep_hours, 2),
                 _fmt_num(w.sleep_score, 0),
                 w.sleep_quality_label,
@@ -307,7 +401,9 @@ def render_markdown_report(snapshot: WeeklySnapshot) -> str:
     lines.append("")
 
     # 3.1. Nhật ký các buổi tập nổi bật của MỌI môn trong tuần
-    lines.extend(_render_highlighted_workouts(snapshot.highlighted_activities_7d))
+    lines.extend(
+        _render_highlighted_workouts(snapshot.highlighted_activities_7d, flagged_activity_ids)
+    )
 
     # 3.2. Tiểu mục ẩn có điều kiện: CHỈ hiển thị khi tuần hiện tại có >= 1 buổi bơi
     s7 = snapshot.swim_summary_7d

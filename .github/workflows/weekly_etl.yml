@@ -2,9 +2,9 @@ name: Weekly Biometric & Multi-Sport ETL Pipeline
 
 on:
   schedule:
-    # Chạy lúc 01:15 UTC sáng Thứ Hai hàng tuần = 08:15 sáng Thứ Hai (giờ Việt Nam Asia/Ho_Chi_Minh UTC+7)
-    # Đảm bảo đồng bộ trọn vẹn giấc ngủ đêm Chủ Nhật -> sáng Thứ Hai trước khi xuất sang Google Drive cho Gemini Spark
-    - cron: '15 1 * * 1'
+    # Chạy dự phòng lúc 19:23 UTC Chủ Nhật = 02:23 sáng Thứ Hai (giờ Việt Nam Asia/Ho_Chi_Minh UTC+7)
+    # Né khung giờ nghẽn 00:00–01:00 UTC đầu tuần và có gần 7 tiếng dự phòng trước bản tin 09:10 sáng
+    - cron: '23 19 * * 0'
 
   workflow_dispatch:
     inputs:

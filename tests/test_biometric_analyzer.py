@@ -730,3 +730,143 @@ def test_monotony_streak_consistency_hrv_spo2_and_gdrive_quota_guard(tmp_path: P
     exporter = GoogleDriveExporter(cfg_sa, drive_service=mock_drive, sleep_fn=lambda _: None)
     with pytest.raises(RuntimeError, match="files.update"):
         exporter.upload_or_overwrite(dummy_file, "dummy.md", "text/markdown")
+
+
+def test_sport_classification_and_anomaly_guard_rules(tmp_path: Path) -> None:
+    """Verify Free Training/Workout/HIIT separation, elapsed_time storage, RHR > +8 outlier, and Synced at header."""
+    import re
+    from src.intervals_client import IntervalsClient
+    from src.models import classify_sport_group
+
+    # 1. Classification separates Gym/Workout, Free Training, Other, real HIIT vs low-HR HIIT
+    assert classify_sport_group("Workout") == "Gym / Kháng lực (Workout)"
+    assert classify_sport_group("FreeTraining") == "Tập tự do / Bổ trợ (Free Training)"
+    assert classify_sport_group("Other") == "Khác (Other)"
+    assert (
+        classify_sport_group(
+            "HighIntensityIntervalTraining",
+            avg_hr=148.0,
+            hr_zone_sec=[180, 300, 420, 450, 150],
+        )
+        == "HIIT / Cường độ cao"
+    )
+    assert (
+        classify_sport_group(
+            "HighIntensityIntervalTraining",
+            name="Lunch HIIT",
+            avg_hr=89.0,
+            hr_zone_sec=[2400, 0, 0, 0, 0],
+        )
+        == "Tập tự do / Vận động nhẹ (Free Training)"
+    )
+    # High Z1 (>90%) even with avg_hr=106 still flags low-intensity HIIT mismatch
+    assert (
+        classify_sport_group(
+            "HIIT",
+            avg_hr=106.0,
+            hr_zone_sec=[950, 50, 0, 0, 0],
+        )
+        == "Tập tự do / Vận động nhẹ (Free Training)"
+    )
+
+    # 2. Parse & persist elapsed_time_sec through IntervalsClient + BiometricStorage SQLite
+    cfg = Settings(intervals_athlete_id="i000000", intervals_api_key="test_key")  # type: ignore[arg-type]
+    client = IntervalsClient(cfg)
+    parsed_idle = client.parse_activity_record(
+        {
+            "id": "act_idle_1",
+            "start_date_local": "2026-12-06T16:00:00",
+            "type": "Ride",
+            "name": "Paused City Ride",
+            "moving_time": 1200,
+            "elapsed_time": 3300,
+            "average_heartrate": 122,
+            "max_heartrate": 146,
+            "calories": 140,
+            "icu_training_load": 14,
+            "icu_hr_zone_times": [600, 500, 100, 0, 0],
+        }
+    )
+    client.close()
+    assert parsed_idle is not None
+    assert parsed_idle.moving_time_sec == pytest.approx(1200.0)
+    assert parsed_idle.elapsed_time_sec == pytest.approx(3300.0)
+
+    db_file = tmp_path / "anomaly_guard.db"
+    store = BiometricStorage(db_file)
+
+    as_of = date(2026, 12, 7)
+    base_wellness = _make_huawei_wellness_series(
+        as_of, days=30, baseline_rhr=43.5, recent_rhr=43.5, recent_sleep_min=470.0
+    )
+    # Inject single-day +10.5 bpm RHR outlier on 2026-12-05 (54 bpm vs ~43.9 bpm 30d avg)
+    wellness_with_spike = [
+        w.model_copy(update={"rhr_bpm": 54.0}) if w.date == date(2026, 12, 5) else w
+        for w in base_wellness
+    ]
+    store.upsert_wellness(wellness_with_spike)
+
+    # 7 low-HR HIIT sessions (tests >6 truncation note too) + 1 valid high-HR HIIT + 1 idle workout
+    activities: list[ActivityRecord] = [parsed_idle]
+    for idx in range(7):
+        activities.append(
+            ActivityRecord(
+                activity_id=f"low_hiit_{idx}",
+                start_date_local=datetime(2026, 12, 1 + (idx % 6), 11, 0),
+                activity_date=date(2026, 12, 1 + (idx % 6)),
+                type="HighIntensityIntervalTraining",
+                name=f"Watch HIIT {idx}",
+                moving_time_sec=1800.0,
+                elapsed_time_sec=1800.0,
+                calories=45.0,
+                avg_hr=86.0,
+                max_hr=112.0,
+                icu_training_load=6.0,
+                hr_zone_sec=[1800, 0, 0, 0, 0],
+            )
+        )
+    activities.append(
+        ActivityRecord(
+            activity_id="real_hiit_1",
+            start_date_local=datetime(2026, 12, 7, 8, 30),
+            activity_date=date(2026, 12, 7),
+            type="HighIntensityIntervalTraining",
+            name="True Tabata Session",
+            moving_time_sec=1500.0,
+            elapsed_time_sec=1550.0,
+            calories=230.0,
+            avg_hr=152.0,
+            max_hr=178.0,
+            icu_training_load=34.0,
+            hr_zone_sec=[150, 300, 450, 400, 200],
+        )
+    )
+    store.upsert_activities(activities)
+
+    loaded_acts = store.get_activities_range(date(2026, 12, 1), as_of)
+    loaded_wellness = store.get_wellness_range(date(2026, 11, 8), as_of)
+    assert any(a.elapsed_time_sec == pytest.approx(3300.0) for a in loaded_acts)
+
+    analyzer = BiometricAnalyzer()
+    snap = analyzer.build_weekly_snapshot(
+        loaded_wellness, [], as_of_date=as_of, activities=loaded_acts
+    )
+
+    assert "RHR_DAILY_OUTLIER_SPIKE" in snap.anomaly_flags
+    assert "HIIT_LOW_INTENSITY_MISMATCH" in snap.anomaly_flags
+    assert "WORKOUT_EXCESSIVE_IDLE_TIME" in snap.anomaly_flags
+
+    # Verify Multi-Sport summary only counts the 1 real HIIT session under HIIT, separating the 7 low-HR ones
+    by_group = {row.sport_group: row for row in snap.multisport_wow.by_sport}
+    assert by_group["HIIT / Cường độ cao"].sessions_curr == 1
+    assert by_group["Tập tự do / Vận động nhẹ (Free Training)"].sessions_curr == 7
+
+    md = render_markdown_report(snap)
+    # Check top `Synced at: YYYY-MM-DD HH:MM +07:00` metadata line
+    assert re.search(r"Synced at: \d{4}-\d{2}-\d{2} \d{2}:\d{2} \+07:00", md) is not None
+    assert "## Kiểm Soát Chất Lượng Dữ Liệu (Activity & Biometric Anomaly Guard)" in md
+    assert "RHR_DAILY_OUTLIER_SPIKE" in md
+    assert "`2026-12-05` | 54 ⚠️ |" in md
+    assert "HIIT_LOW_INTENSITY_MISMATCH" in md
+    assert "WORKOUT_EXCESSIVE_IDLE_TIME" in md
+    assert "buổi tương tự khác trong cùng tuần" in md

@@ -469,9 +469,12 @@ class IntervalsClient:
         start_dt = parse_local_vn_datetime(
             act.get("start_date_local") or act.get("start_date")
         )
-        moving_sec = self._nullable_float(
-            act.get("moving_time") or act.get("elapsed_time"), non_negative=True
-        ) or 0.0
+        elapsed_sec = self._nullable_float(act.get("elapsed_time"), non_negative=True)
+        moving_sec = (
+            self._nullable_float(act.get("moving_time"), non_negative=True)
+            or elapsed_sec
+            or 0.0
+        )
         distance_m = self._positive_float(act.get("distance"))
         calories = self._positive_float(act.get("calories") or act.get("kcal"))
         avg_hr = self._bounded_float(
@@ -495,6 +498,7 @@ class IntervalsClient:
             type=act_type,
             name=str(act.get("name") or act_type),
             moving_time_sec=round(max(0.0, moving_sec), 2),
+            elapsed_time_sec=round(max(0.0, elapsed_sec), 2) if elapsed_sec is not None else None,
             distance_m=distance_m,
             calories=calories,
             avg_hr=avg_hr,

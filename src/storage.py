@@ -12,7 +12,7 @@ from datetime import date, datetime, UTC
 from pathlib import Path
 from collections.abc import Iterator
 
-from src.models import ActivityRecord, CleanedSwimSession, Wellness, classify_sport_group
+from src.models import ActivityRecord, CleanedSwimSession, Wellness
 
 logger = logging.getLogger(__name__)
 
@@ -141,6 +141,7 @@ class BiometricStorage:
                     type TEXT NOT NULL,
                     name TEXT NOT NULL,
                     moving_time_sec REAL NOT NULL,
+                    elapsed_time_sec REAL,
                     distance_m REAL,
                     calories REAL,
                     avg_hr REAL,
@@ -230,6 +231,7 @@ class BiometricStorage:
                 conn,
                 "activities_all",
                 {
+                    "elapsed_time_sec": "REAL",
                     "trimp": "REAL",
                     "hr_zones_json": "TEXT",
                 },
@@ -320,6 +322,7 @@ class BiometricStorage:
                 act.type,
                 act.name,
                 act.moving_time_sec,
+                act.elapsed_time_sec,
                 act.distance_m,
                 act.calories,
                 act.avg_hr,
@@ -336,16 +339,17 @@ class BiometricStorage:
                 """
                 INSERT INTO activities_all (
                     activity_id, start_date_local, activity_date, type, name,
-                    moving_time_sec, distance_m, calories, avg_hr, max_hr,
+                    moving_time_sec, elapsed_time_sec, distance_m, calories, avg_hr, max_hr,
                     icu_training_load, trimp, hr_zones_json, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(activity_id) DO UPDATE SET
                     start_date_local = excluded.start_date_local,
                     activity_date = excluded.activity_date,
                     type = excluded.type,
                     name = excluded.name,
                     moving_time_sec = excluded.moving_time_sec,
+                    elapsed_time_sec = COALESCE(excluded.elapsed_time_sec, activities_all.elapsed_time_sec),
                     distance_m = excluded.distance_m,
                     calories = excluded.calories,
                     avg_hr = excluded.avg_hr,
@@ -530,7 +534,7 @@ class BiometricStorage:
             cursor = conn.execute(
                 """
                 SELECT activity_id, start_date_local, activity_date, type, name,
-                       moving_time_sec, distance_m, calories, avg_hr, max_hr,
+                       moving_time_sec, elapsed_time_sec, distance_m, calories, avg_hr, max_hr,
                        icu_training_load, trimp, hr_zones_json
                 FROM activities_all
                 WHERE activity_date >= ? AND activity_date <= ?
@@ -565,7 +569,7 @@ class BiometricStorage:
             cursor = conn.execute(
                 f"""
                 SELECT activity_id, start_date_local, activity_date, type, name,
-                       moving_time_sec, distance_m, calories, avg_hr, max_hr,
+                       moving_time_sec, elapsed_time_sec, distance_m, calories, avg_hr, max_hr,
                        icu_training_load, trimp, hr_zones_json
                 FROM activities_all
                 {where_sql}
@@ -581,7 +585,7 @@ class BiometricStorage:
                 r
                 for r in records
                 if needle in r.type.lower()
-                or needle in classify_sport_group(r.type).lower()
+                or needle in r.sport_group.lower()
                 or needle in r.name.lower()
             ]
 
