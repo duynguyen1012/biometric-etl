@@ -5,7 +5,7 @@
 **Resilient Python 3.11+ Health & Multi-Sport Data Pipeline with 4-Table SQLite WAL Warehouse, Self-Healing Corruption Recovery, FastAPI + Chart.js Analytics Dashboard, and FastMCP AI Server**
 
 [![CI Pipeline](https://github.com/duynguyen1012/biometric-etl/actions/workflows/ci.yml/badge.svg)](https://github.com/duynguyen1012/biometric-etl/actions/workflows/ci.yml)
-[![Pytest Coverage](https://img.shields.io/badge/Pytest-29%2F29_PASS_%7C_91%25_Coverage-2ea043?logo=pytest&logoColor=white)](./tests/)
+[![Pytest Coverage](https://img.shields.io/badge/Pytest-30%2F30_PASS_%7C_92%25_Coverage-2ea043?logo=pytest&logoColor=white)](./tests/)
 [![CI Coverage Gate](https://img.shields.io/badge/CI_Gate-%3E%3D_90%25_Required-0ea5e9?logo=githubactions&logoColor=white)](./.github/workflows/ci.yml)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-10B981.svg)](./LICENSE)
@@ -14,7 +14,7 @@
   <a href="https://duynguyen1012.github.io/biometric-etl/"><img src="https://img.shields.io/badge/📊_Live_Dashboard-70--Day_Demo-2563EB?style=for-the-badge" alt="Live Dashboard" /></a>
   <a href="https://duynguyen1012.github.io/biometric-etl/api.html"><img src="https://img.shields.io/badge/⚡_OpenAPI_Docs-Swagger_UI-0284C7?style=for-the-badge" alt="OpenAPI Swagger UI" /></a>
   <a href="./docs/SYSTEM_SPEC_AND_QA_STRATEGY.md"><img src="https://img.shields.io/badge/📐_ERD_%26_QA_Spec-7_FR_•_4_NFR_•_Sequence_•_RTM-0F172A?style=for-the-badge" alt="ERD and QA Spec" /></a>
-  <a href="./tests/"><img src="https://img.shields.io/badge/🧪_Test_Suite-29_Pytest_Specs-059669?style=for-the-badge" alt="Pytest Suite" /></a>
+  <a href="./tests/"><img src="https://img.shields.io/badge/🧪_Test_Suite-30_Pytest_Specs-059669?style=for-the-badge" alt="Pytest Suite" /></a>
   <a href="./.github/workflows/ci.yml"><img src="https://img.shields.io/badge/🛡️_Secret_%26_PII_Guard-0_Violations-7C3AED?style=for-the-badge" alt="CI Secret Guard" /></a>
 </p>
 
@@ -30,7 +30,7 @@
 
 | Verification Layer | Measured Result (Live Codebase) | What Is Proven & Enforced in CI | Source / Artifact |
 | :--- | :--- | :--- | :--- |
-| **Pytest Automated Suite** | **`29 / 29 PASS`** (`91%` Coverage) | `2,646` statements audited across `11` modules with strict `--cov-fail-under=90` CI failure gate | [`tests/`](./tests/) · [`.github/workflows/ci.yml`](./.github/workflows/ci.yml) |
+| **Pytest Automated Suite** | **`30 / 30 PASS`** (`92%` Coverage) | `2,770+` statements audited across `11` modules with strict `--cov-fail-under=90` CI failure gate + Activity/Biometric Anomaly Guard tests | [`tests/`](./tests/) · [`.github/workflows/ci.yml`](./.github/workflows/ci.yml) |
 | **Static Analysis & Secret Guard** | **`0` Warnings · `0` Leaks** | `ruff check src tests` + regex CI guard blocking `.env`, `.db`, private keys, cloud tokens, PII emails & local user paths | [`.github/workflows/ci.yml`](./.github/workflows/ci.yml) |
 | **SQLite `WAL` Data Warehouse** | **`4` Relational Tables (`UPSERT`)** | `wellness_daily`, `activities_all`, `swim_sessions`, `swim_laps` (`ON DELETE CASCADE`), `readonly=True` query isolation & `PRAGMA quick_check` self-healing | [`src/storage.py`](./src/storage.py) · [`SYSTEM_SPEC_AND_QA_STRATEGY.md`](./docs/SYSTEM_SPEC_AND_QA_STRATEGY.md) |
 | **End-to-End Mock Pipeline** | **`70` Simulated Multi-Sport Days** | Zero-secret `--mock --dry-run --days 70` smoke run verifying Markdown/JSON atomic exports & static HTML parity | [`src/main.py`](./src/main.py) |

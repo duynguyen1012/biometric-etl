@@ -5,7 +5,7 @@
 **Đường Ống ETL Python 3.11+ Đồng Bộ Dữ Liệu Sức Khỏe & Tập Luyện Vào Kho SQLite WAL (4 Bảng), Tự Khôi Phục DB Hỏng, Trực Quan Hóa Qua FastAPI + Chart.js Và Cổng FastMCP Server Cho Trợ Lý AI**
 
 [![CI Pipeline](https://github.com/duynguyen1012/biometric-etl/actions/workflows/ci.yml/badge.svg)](https://github.com/duynguyen1012/biometric-etl/actions/workflows/ci.yml)
-[![Pytest Coverage](https://img.shields.io/badge/Pytest-29%2F29_PASS_%7C_91%25_Coverage-2ea043?logo=pytest&logoColor=white)](./tests/)
+[![Pytest Coverage](https://img.shields.io/badge/Pytest-30%2F30_PASS_%7C_92%25_Coverage-2ea043?logo=pytest&logoColor=white)](./tests/)
 [![CI Coverage Gate](https://img.shields.io/badge/CI_Gate-%3E%3D_90%25_Required-0ea5e9?logo=githubactions&logoColor=white)](./.github/workflows/ci.yml)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-10B981.svg)](./LICENSE)
@@ -14,7 +14,7 @@
   <a href="https://duynguyen1012.github.io/biometric-etl/"><img src="https://img.shields.io/badge/📊_Mở_Dashboard_Demo-70_Ngày_Dữ_Liệu-2563EB?style=for-the-badge" alt="Live Dashboard" /></a>
   <a href="https://duynguyen1012.github.io/biometric-etl/api.html"><img src="https://img.shields.io/badge/⚡_OpenAPI_Docs-Swagger_UI-0284C7?style=for-the-badge" alt="OpenAPI Swagger UI" /></a>
   <a href="./docs/SYSTEM_SPEC_AND_QA_STRATEGY.md"><img src="https://img.shields.io/badge/📐_ERD_%26_QA_Spec-7_FR_•_4_NFR_•_Sequence_•_RTM-0F172A?style=for-the-badge" alt="ERD & QA Spec" /></a>
-  <a href="./tests/"><img src="https://img.shields.io/badge/🧪_Bộ_Test_Pytest-29_Test_Cases-059669?style=for-the-badge" alt="Bộ Test Pytest" /></a>
+  <a href="./tests/"><img src="https://img.shields.io/badge/🧪_Bộ_Test_Pytest-30_Test_Cases-059669?style=for-the-badge" alt="Bộ Test Pytest" /></a>
   <a href="./.github/workflows/ci.yml"><img src="https://img.shields.io/badge/🛡️_Secret_%26_PII_Guard-0_Vi_Phạm-7C3AED?style=for-the-badge" alt="CI Secret Guard" /></a>
 </p>
 

@@ -95,6 +95,9 @@ def test_mcp_server_five_tools_on_mock_data(tmp_path: Path) -> None:
                 "RED_FLAG",
             }
             assert 0 <= r1["readiness_score"] <= 100
+            assert "synced_at" in r1
+            assert isinstance(r1["anomaly_flags"], list)
+            assert isinstance(r1["anomaly_alerts"], list)
             assert "monthly_comparison" in r1
             assert "rhr_bpm" in r1["biometric_wow_and_30d"]
 

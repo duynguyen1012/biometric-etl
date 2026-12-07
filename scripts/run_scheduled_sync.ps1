@@ -20,6 +20,12 @@ function Write-SyncLog([string]$Message) {
     Add-Content -Path $LogPath -Value "[$ts] $Message" -Encoding UTF8
 }
 
+# Keep local scheduled_sync.log compact (< 200 KB) by retaining the latest 400 lines
+if ((Test-Path $LogPath) -and ((Get-Item $LogPath).Length -gt 204800)) {
+    $TailLines = Get-Content -Path $LogPath -Tail 400 -Encoding UTF8
+    Set-Content -Path $LogPath -Value $TailLines -Encoding UTF8
+}
+
 $TodayKey = (Get-Date).ToString("yyyy-MM-dd")
 if (-not $Force -and (Test-Path $StampFile)) {
     $LastSynced = (Get-Content -Path $StampFile -Raw -ErrorAction SilentlyContinue).Trim()

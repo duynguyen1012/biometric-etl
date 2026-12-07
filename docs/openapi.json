@@ -127,6 +127,18 @@
             "title": "Moving Time Sec",
             "default": 0.0
           },
+          "elapsed_time_sec": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Elapsed Time Sec"
+          },
           "distance_m": {
             "anyOf": [
               {
@@ -217,6 +229,63 @@
         ],
         "title": "ActivityRecord",
         "description": "Universal multi-sport workout record stored in `activities_all`."
+      },
+      "AnomalyAlert": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": [
+              "HIIT_LOW_INTENSITY_MISMATCH",
+              "WORKOUT_EXCESSIVE_IDLE_TIME",
+              "RHR_DAILY_OUTLIER_SPIKE"
+            ],
+            "title": "Code"
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "activity",
+              "biometric"
+            ],
+            "title": "Category"
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "warning",
+              "outlier"
+            ],
+            "title": "Severity",
+            "default": "warning"
+          },
+          "reference_id": {
+            "type": "string",
+            "title": "Reference Id"
+          },
+          "timestamp_label": {
+            "type": "string",
+            "title": "Timestamp Label"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "detail_vi": {
+            "type": "string",
+            "title": "Detail Vi"
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "category",
+          "reference_id",
+          "timestamp_label",
+          "title",
+          "detail_vi"
+        ],
+        "title": "AnomalyAlert",
+        "description": "Data-quality or physiological outlier alert surfaced in the weekly report."
       },
       "CleanedSwimSession": {
         "properties": {
@@ -1729,6 +1798,20 @@
             },
             "type": "array",
             "title": "Swim Sessions 7D"
+          },
+          "anomaly_flags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Anomaly Flags"
+          },
+          "anomaly_alerts": {
+            "items": {
+              "$ref": "#/components/schemas/AnomalyAlert"
+            },
+            "type": "array",
+            "title": "Anomaly Alerts"
           }
         },
         "type": "object",

@@ -144,6 +144,7 @@ def create_mcp_server(settings: Settings | None = None) -> FastMCP:
         ]
 
         result: dict[str, Any] = {
+            "synced_at": snapshot.generated_at.strftime("%Y-%m-%d %H:%M %z"),
             "as_of_date": snapshot.as_of_date.isoformat(),
             "current_date_vn": today_vn.isoformat(),
             "data_staleness_days": staleness_days,
@@ -155,6 +156,8 @@ def create_mcp_server(settings: Settings | None = None) -> FastMCP:
             "recovery_status": snapshot.recovery_status.value,
             "readiness_score": snapshot.recovery_score,
             "status_flags": snapshot.status_flags,
+            "anomaly_flags": snapshot.anomaly_flags,
+            "anomaly_alerts": [a.model_dump(mode="json") for a in snapshot.anomaly_alerts],
             "summary_vi": snapshot.status_summary_vi,
             "training_load": snapshot.training_load.model_dump(mode="json"),
             "hr_zones_7d": snapshot.hr_zones_7d.model_dump(mode="json"),
@@ -264,6 +267,11 @@ def create_mcp_server(settings: Settings | None = None) -> FastMCP:
                     "sport_group": rec.sport_group,
                     "name": rec.name,
                     "duration_min": round(rec.moving_time_sec / 60.0, 1),
+                    "elapsed_min": (
+                        round(rec.elapsed_time_sec / 60.0, 1)
+                        if rec.elapsed_time_sec is not None
+                        else None
+                    ),
                     "distance_km": round(dist_m / 1000.0, 2) if dist_m and dist_m > 0 else None,
                     "calories": rec.calories,
                     "avg_hr": rec.avg_hr,
