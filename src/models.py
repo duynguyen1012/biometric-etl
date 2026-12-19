@@ -25,6 +25,8 @@ WORKOUT_IDLE_GAP_MIN_SEC: float = 600.0
 WORKOUT_IDLE_RATIO_THRESHOLD: float = 1.5
 WORKOUT_IDLE_ABSOLUTE_SEC: float = 1800.0
 RHR_DAILY_OUTLIER_DELTA_BPM: float = 8.0
+OVERLAPPING_WORKOUT_MIN_SEC: float = 300.0
+OVERLAPPING_WORKOUT_MIN_RATIO: float = 0.5
 
 
 def compute_z1_share_pct(hr_zone_sec: list[int] | None) -> float | None:
@@ -447,6 +449,7 @@ class AnomalyAlert(BaseModel):
         "HIIT_LOW_INTENSITY_MISMATCH",
         "WORKOUT_EXCESSIVE_IDLE_TIME",
         "RHR_DAILY_OUTLIER_SPIKE",
+        "OVERLAPPING_DUPLICATE_WORKOUT",
     ]
     category: Literal["activity", "biometric"]
     severity: Literal["warning", "outlier"] = "warning"

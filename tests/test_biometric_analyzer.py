@@ -870,3 +870,74 @@ def test_sport_classification_and_anomaly_guard_rules(tmp_path: Path) -> None:
     assert "HIIT_LOW_INTENSITY_MISMATCH" in md
     assert "WORKOUT_EXCESSIVE_IDLE_TIME" in md
     assert "buổi tương tự khác trong cùng tuần" in md
+
+
+def test_iqr_outlier_resistant_30d_baseline_and_overlapping_workouts() -> None:
+    """Verify Tukey IQR winsorization protects 30d RHR baseline from 1-day spikes and detects dual-recorded workouts."""
+    analyzer = BiometricAnalyzer()
+    as_of = date(2026, 12, 14)
+    base_records = _make_huawei_wellness_series(
+        as_of,
+        days=30,
+        baseline_rhr=43.5,
+        recent_rhr=43.5,
+    )
+    # Inject a single extreme optical sensor glitch (68 bpm) 12 days ago
+    spiked_records = [
+        w.model_copy(update={"rhr_bpm": 68.0}) if w.date == (as_of - timedelta(days=12)) else w
+        for w in base_records
+    ]
+
+    dual_recorded_acts = [
+        ActivityRecord(
+            activity_id="watch_run_1",
+            start_date_local=datetime(2026, 12, 13, 6, 30),
+            activity_date=date(2026, 12, 13),
+            type="Run",
+            name="Morning Watch Run",
+            moving_time_sec=2700.0,
+            distance_m=7500.0,
+            avg_hr=151.0,
+            icu_training_load=44.0,
+        ),
+        ActivityRecord(
+            activity_id="phone_run_dup",
+            start_date_local=datetime(2026, 12, 13, 6, 35),
+            activity_date=date(2026, 12, 13),
+            type="Run",
+            name="Phone Strava Backup Run",
+            moving_time_sec=2400.0,
+            distance_m=7400.0,
+            avg_hr=150.0,
+            icu_training_load=41.0,
+        ),
+        ActivityRecord(
+            activity_id="cooldown_walk",
+            start_date_local=datetime(2026, 12, 13, 7, 25),
+            activity_date=date(2026, 12, 13),
+            type="Walk",
+            name="Post-Run Cooldown Walk",
+            moving_time_sec=900.0,
+            distance_m=1100.0,
+            avg_hr=102.0,
+            icu_training_load=4.0,
+        ),
+    ]
+
+    snap = analyzer.build_weekly_snapshot(
+        spiked_records, [], as_of_date=as_of, activities=dual_recorded_acts
+    )
+    rhr_comp = snap.biometric_baselines["rhr_bpm"]
+    assert rhr_comp.avg_30d is not None and rhr_comp.std_30d is not None
+    # Raw un-winsorized mean would jump to ~44.32 with std ~4.48; IQR winsorized baseline stays tight!
+    assert rhr_comp.avg_30d < 43.8
+    assert rhr_comp.std_30d < 0.9
+
+    assert "OVERLAPPING_DUPLICATE_WORKOUT" in snap.anomaly_flags
+    overlap_alerts = [a for a in snap.anomaly_alerts if a.code == "OVERLAPPING_DUPLICATE_WORKOUT"]
+    assert len(overlap_alerts) == 1
+    assert overlap_alerts[0].reference_id == "phone_run_dup"
+
+    md = render_markdown_report(snap)
+    assert "OVERLAPPING_DUPLICATE_WORKOUT" in md
+    assert "nghi ghi kép" in md

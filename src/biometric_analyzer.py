@@ -19,6 +19,8 @@ from src.models import (
     MetricComparison,
     MonthlyMetricComparison,
     MultiSportPeriodComparison,
+    OVERLAPPING_WORKOUT_MIN_RATIO,
+    OVERLAPPING_WORKOUT_MIN_SEC,
     RecoveryCorrelationSummary,
     RecoveryStatus,
     RHR_DAILY_OUTLIER_DELTA_BPM,
@@ -62,6 +64,17 @@ def _pct_change(curr: float | None, prev: float | None) -> float | None:
     return round(((curr - prev) / abs(prev)) * 100.0, 1)
 
 
+def _winsorize_iqr(values: list[float], *, fence_k: float = 2.5, min_iqr: float = 0.8) -> list[float]:
+    """Clamp extreme single-day optical sensor spikes using Tukey IQR fences when n >= 10."""
+    if len(values) < 10:
+        return values
+    q1, _med, q3 = statistics.quantiles(values, n=4)
+    effective_iqr = max(q3 - q1, min_iqr)
+    lower = q1 - fence_k * effective_iqr
+    upper = q3 + fence_k * effective_iqr
+    return [min(upper, max(lower, v)) for v in values]
+
+
 class BiometricAnalyzer:
     """Computes holistic Wellness & Multi-Sport trends (WoW, MoM, 30d Baseline) and Readiness."""
 
@@ -75,19 +88,21 @@ class BiometricAnalyzer:
         records_30d: list[Wellness],
         extractor: Callable[[Wellness], float | int | None],
         polarity: Literal["higher_better", "lower_better", "neutral"],
+        robust_baseline: bool = False,
     ) -> MetricComparison:
         vals_7d = [float(v) for r in records_curr_7d if (v := extractor(r)) is not None]
         vals_prev_7d = [float(v) for r in records_prev_7d if (v := extractor(r)) is not None]
         vals_30d = [float(v) for r in records_30d if (v := extractor(r)) is not None]
+        baseline_pool = _winsorize_iqr(vals_30d) if robust_baseline else vals_30d
 
         avg_7d = round(statistics.mean(vals_7d), 2) if vals_7d else None
         avg_prev_7d = round(statistics.mean(vals_prev_7d), 2) if vals_prev_7d else None
-        avg_30d = round(statistics.mean(vals_30d), 2) if vals_30d else None
+        avg_30d = round(statistics.mean(baseline_pool), 2) if baseline_pool else None
 
         std_30d: float | None = None
-        if len(vals_30d) >= 2:
-            std_30d = round(statistics.stdev(vals_30d), 2)
-        elif len(vals_30d) == 1:
+        if len(baseline_pool) >= 2:
+            std_30d = round(statistics.stdev(baseline_pool), 2)
+        elif len(baseline_pool) == 1:
             std_30d = 0.0
 
         wow_delta_abs: float | None = None
@@ -289,9 +304,48 @@ class BiometricAnalyzer:
                         )
                     )
 
-        for act in sorted(activities_7d, key=lambda a: a.start_date_local):
+        sorted_acts = sorted(activities_7d, key=lambda a: a.start_date_local)
+        for idx, act in enumerate(sorted_acts):
             dt_label = act.start_date_local.strftime("%Y-%m-%d %H:%M")
             dur_min = max(1, round(act.moving_time_sec / 60.0))
+
+            if act.moving_time_sec >= OVERLAPPING_WORKOUT_MIN_SEC:
+                start_curr = act.start_date_local.replace(tzinfo=None)
+                end_curr = start_curr + timedelta(seconds=act.moving_time_sec)
+                for prev in sorted_acts[:idx]:
+                    if (
+                        prev.activity_id == act.activity_id
+                        or prev.moving_time_sec < OVERLAPPING_WORKOUT_MIN_SEC
+                    ):
+                        continue
+                    start_prev = prev.start_date_local.replace(tzinfo=None)
+                    end_prev = start_prev + timedelta(seconds=prev.moving_time_sec)
+                    if start_curr >= end_prev:
+                        continue
+                    overlap_sec = (min(end_curr, end_prev) - max(start_curr, start_prev)).total_seconds()
+                    shorter_sec = min(act.moving_time_sec, prev.moving_time_sec)
+                    if shorter_sec > 0 and (overlap_sec / shorter_sec) >= OVERLAPPING_WORKOUT_MIN_RATIO:
+                        if "OVERLAPPING_DUPLICATE_WORKOUT" not in flags:
+                            flags.append("OVERLAPPING_DUPLICATE_WORKOUT")
+                        overlap_min = max(1, round(overlap_sec / 60.0))
+                        overlap_pct = round((overlap_sec / shorter_sec) * 100.0)
+                        alerts.append(
+                            AnomalyAlert(
+                                code="OVERLAPPING_DUPLICATE_WORKOUT",
+                                category="activity",
+                                severity="warning",
+                                reference_id=act.activity_id,
+                                timestamp_label=dt_label,
+                                title=f"{act.name} trùng {overlap_min}p ({overlap_pct}%) với {prev.name}",
+                                detail_vi=(
+                                    f"Buổi `{act.name}` (`{dt_label}`, `{dur_min}p`) trùng `{overlap_min}p` "
+                                    f"(`{overlap_pct}%`) với buổi `{prev.name}` "
+                                    f"(`{prev.start_date_local.strftime('%Y-%m-%d %H:%M')}`) — nghi ghi kép "
+                                    "từ hai thiết bị/ứng dụng đồng thời, có thể làm nhân đôi tải tập & calo."
+                                ),
+                            )
+                        )
+                        break
 
             if is_low_intensity_hiit_mismatch(
                 act.type, name=act.name, avg_hr=act.avg_hr, hr_zone_sec=act.hr_zone_sec
@@ -1108,6 +1162,7 @@ class BiometricAnalyzer:
                 records_30d=wellness_30d,
                 extractor=extractor,
                 polarity=polarity,
+                robust_baseline=key in {"rhr_bpm", "hrv_ms", "spo2_pct"},
             )
             if comp.days_30d > 0:
                 baselines[key] = comp

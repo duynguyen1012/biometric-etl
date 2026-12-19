@@ -13,6 +13,8 @@ from pathlib import Path
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from typing import Literal
+
 from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
@@ -21,7 +23,7 @@ import uvicorn
 from src.biometric_analyzer import BiometricAnalyzer, current_date_vn
 from src.config import Settings, get_settings
 from src.drive_exporter import atomic_write_text
-from src.models import ActivityRecord, RecoveryStatus, WeeklySnapshot
+from src.models import ActivityRecord, AnomalyAlert, RecoveryStatus, WeeklySnapshot
 from src.storage import BiometricStorage
 from src.swim_debugger import SwimDebugger
 
@@ -57,6 +59,17 @@ class WellnessTrendPoint(BaseModel):
     ctl: float | None = None
     atl: float | None = None
     tsb: float | None = None
+
+
+class AnomalyReportResponse(BaseModel):
+    """Structured 7-day data-quality & physiological outlier report returned by `/api/anomalies`."""
+
+    as_of_date: date
+    timezone_name: str = "Asia/Ho_Chi_Minh"
+    status: Literal["clean", "attention"] = "clean"
+    anomaly_flags: list[str] = Field(default_factory=list)
+    alert_count: int = 0
+    alerts: list[AnomalyAlert] = Field(default_factory=list)
 
 
 class DashboardPayload(BaseModel):
@@ -342,10 +355,10 @@ def create_dashboard_app(settings: Settings | None = None) -> FastAPI:
             "REST API powering physiological readiness (`0-100`), 30-day Z-score baselines, "
             "Banister `CTL/ATL/TSB/ACWR` curves, 5-zone HR polarization, and multi-sport `WoW`/`MoM` KPIs."
         ),
-        version="3.2.0",
+        version="3.3.0",
         openapi_tags=[
             {"name": "Observability", "description": "Container health & SQLite warehouse integrity probes."},
-            {"name": "Analytics", "description": "Schema-validated multi-sport & wellness KPI payloads."},
+            {"name": "Analytics", "description": "Schema-validated multi-sport, wellness & anomaly-guard payloads."},
             {"name": "UI", "description": "Interactive Chart.js single-page dashboard."},
         ],
     )
@@ -375,6 +388,25 @@ def create_dashboard_app(settings: Settings | None = None) -> FastAPI:
     def get_dashboard_data() -> DashboardPayload:
         storage = BiometricStorage(cfg.sqlite_db_path)
         return build_dashboard_payload(storage, is_demo=cfg.biometric_mock_mode)
+
+    @application.get(
+        "/api/anomalies",
+        response_model=AnomalyReportResponse,
+        tags=["Analytics"],
+        summary="Inspect 7-day sensor & activity data-quality alerts",
+    )
+    def get_anomaly_report() -> AnomalyReportResponse:
+        storage = BiometricStorage(cfg.sqlite_db_path)
+        payload = build_dashboard_payload(storage, is_demo=cfg.biometric_mock_mode)
+        snap = payload.snapshot
+        return AnomalyReportResponse(
+            as_of_date=snap.as_of_date,
+            timezone_name=snap.timezone_name,
+            status="attention" if snap.anomaly_alerts else "clean",
+            anomaly_flags=snap.anomaly_flags,
+            alert_count=len(snap.anomaly_alerts),
+            alerts=snap.anomaly_alerts,
+        )
 
     @application.get(
         "/",

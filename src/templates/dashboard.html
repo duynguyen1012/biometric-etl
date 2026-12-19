@@ -61,6 +61,7 @@
       <code class="px-1.5 py-0.5 rounded bg-white border border-sky-200 font-mono">python -m src.main --mock --dry-run --days 70</code>
       to populate synthetic multi-sport & wellness telemetry, or run without <code class="font-mono">--mock</code> using your Intervals.icu credentials.
     </div>
+    <div id="anomaly-guard-banner" class="hidden rounded-xl border px-4 py-3 text-xs"></div>
 
     <!-- 1. KPI Cards & Recovery Gauge -->
     <section class="grid grid-cols-1 md:grid-cols-12 gap-4">
@@ -393,6 +394,21 @@
       const isEmpty = (!data.banister_60d_series || data.banister_60d_series.length === 0) &&
                       (!snap.multisport_wow || snap.multisport_wow.sessions_curr === 0);
       document.getElementById('empty-banner').classList.toggle('hidden', !isEmpty);
+
+      const anomalyBanner = document.getElementById('anomaly-guard-banner');
+      const alerts = Array.isArray(snap.anomaly_alerts) ? snap.anomaly_alerts : [];
+      const flags = Array.isArray(snap.anomaly_flags) ? snap.anomaly_flags : [];
+      if (isEmpty) {
+        anomalyBanner.classList.add('hidden');
+      } else if (alerts.length === 0) {
+        anomalyBanner.className = 'rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-2.5 text-xs text-emerald-900 flex flex-wrap items-center justify-between gap-2';
+        anomalyBanner.innerHTML = '<span><strong>Data-Quality &amp; Anomaly Guard: CLEAN</strong> • 0 sensor spikes, mode mismatches, or duplicate workouts in trailing 7d.</span><span class="text-[11px] font-medium text-emerald-700">IQR Outlier-Resistant 30d Baselines Active</span>';
+      } else {
+        const flagPills = flags.map(f => `<code class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 font-mono text-[11px]">${escapeHtml(f)}</code>`).join(' ');
+        const itemsHtml = alerts.slice(0, 4).map(a => `<li><span class="font-semibold">[${escapeHtml(a.code)}]</span> ${escapeHtml(a.title)} <span class="text-amber-700">(${escapeHtml(a.timestamp_label)})</span></li>`).join('');
+        anomalyBanner.className = 'rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-950 space-y-1.5';
+        anomalyBanner.innerHTML = `<div class="flex flex-wrap items-center justify-between gap-2"><span><strong>Data-Quality &amp; Anomaly Guard:</strong> ${alerts.length} telemetry alert${alerts.length > 1 ? 's' : ''} flagged in trailing 7d</span><div class="flex flex-wrap gap-1">${flagPills}</div></div><ul class="list-disc pl-4 space-y-0.5 text-[11px] text-amber-900">${itemsHtml}</ul>`;
+      }
 
       document.getElementById('subtitle-meta').textContent =
         `As of (${snap.timezone_name}): ${snap.as_of_date} • 7d Window: ${snap.window_7d_start} → ${snap.as_of_date} • Monthly Window: ${currMonthLbl}`;

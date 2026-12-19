@@ -587,10 +587,37 @@ def test_dashboard_html_xss_and_filter_attribute_safety(tmp_path: Path) -> None:
         assert detailed_health["latest_recorded_date"] == "2026-11-29"
 
         openapi = client.get("/openapi.json").json()
-        assert openapi["info"]["version"] == "3.2.0"
+        assert openapi["info"]["version"] == "3.3.0"
         assert "/api/dashboard" in openapi["paths"]
+        assert "/api/anomalies" in openapi["paths"]
         assert "exportWorkoutsCsv" in ui
         assert 'id="btn-export-csv"' in ui
+        assert 'id="anomaly-guard-banner"' in ui
+
+        clean_anom = client.get("/api/anomalies")
+        assert clean_anom.status_code == 200
+        assert clean_anom.json()["status"] in {"clean", "attention"}
+
+    # Insert an overlapping duplicate workout on 2026-11-29 and verify `/api/anomalies` flags it
+    storage.upsert_activities(
+        [
+            ActivityRecord(
+                activity_id="xss_act_dup",
+                start_date_local=datetime(2026, 11, 29, 19, 5),
+                activity_date=date(2026, 11, 29),
+                type="Run",
+                name="Duplicate Phone Run",
+                moving_time_sec=1600.0,
+                distance_m=5100.0,
+                icu_training_load=35.0,
+            )
+        ]
+    )
+    with TestClient(app) as client:
+        flagged = client.get("/api/anomalies").json()
+        assert flagged["status"] == "attention"
+        assert flagged["alert_count"] >= 1
+        assert "OVERLAPPING_DUPLICATE_WORKOUT" in flagged["anomaly_flags"]
 
 
 def test_cli_main_check_health_mock_pipeline_and_demo_export(

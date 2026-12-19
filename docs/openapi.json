@@ -3,7 +3,7 @@
   "info": {
     "title": "Biometric & Multi-Sport Analytics API",
     "description": "REST API powering physiological readiness (`0-100`), 30-day Z-score baselines, Banister `CTL/ATL/TSB/ACWR` curves, 5-zone HR polarization, and multi-sport `WoW`/`MoM` KPIs.",
-    "version": "3.2.0"
+    "version": "3.3.0"
   },
   "paths": {
     "/api/health": {
@@ -65,6 +65,27 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/DashboardPayload"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/anomalies": {
+      "get": {
+        "tags": [
+          "Analytics"
+        ],
+        "summary": "Inspect 7-day sensor & activity data-quality alerts",
+        "operationId": "get_anomaly_report_api_anomalies_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnomalyReportResponse"
                 }
               }
             }
@@ -237,7 +258,8 @@
             "enum": [
               "HIIT_LOW_INTENSITY_MISMATCH",
               "WORKOUT_EXCESSIVE_IDLE_TIME",
-              "RHR_DAILY_OUTLIER_SPIKE"
+              "RHR_DAILY_OUTLIER_SPIKE",
+              "OVERLAPPING_DUPLICATE_WORKOUT"
             ],
             "title": "Code"
           },
@@ -286,6 +308,54 @@
         ],
         "title": "AnomalyAlert",
         "description": "Data-quality or physiological outlier alert surfaced in the weekly report."
+      },
+      "AnomalyReportResponse": {
+        "properties": {
+          "as_of_date": {
+            "type": "string",
+            "format": "date",
+            "title": "As Of Date"
+          },
+          "timezone_name": {
+            "type": "string",
+            "title": "Timezone Name",
+            "default": "Asia/Ho_Chi_Minh"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "clean",
+              "attention"
+            ],
+            "title": "Status",
+            "default": "clean"
+          },
+          "anomaly_flags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Anomaly Flags"
+          },
+          "alert_count": {
+            "type": "integer",
+            "title": "Alert Count",
+            "default": 0
+          },
+          "alerts": {
+            "items": {
+              "$ref": "#/components/schemas/AnomalyAlert"
+            },
+            "type": "array",
+            "title": "Alerts"
+          }
+        },
+        "type": "object",
+        "required": [
+          "as_of_date"
+        ],
+        "title": "AnomalyReportResponse",
+        "description": "Structured 7-day data-quality & physiological outlier report returned by `/api/anomalies`."
       },
       "CleanedSwimSession": {
         "properties": {
@@ -2150,7 +2220,7 @@
     },
     {
       "name": "Analytics",
-      "description": "Schema-validated multi-sport & wellness KPI payloads."
+      "description": "Schema-validated multi-sport, wellness & anomaly-guard payloads."
     },
     {
       "name": "UI",

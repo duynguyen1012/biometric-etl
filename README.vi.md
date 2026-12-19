@@ -34,8 +34,8 @@
 | Thành phần | Cách triển khai thực tế | Mã nguồn |
 | :--- | :--- | :--- |
 | **Đồng bộ & Lưu trữ SQLite** | Gọi REST API lấy dữ liệu về cơ sở dữ liệu **SQLite gồm 4 bảng liên kết** (`wellness_daily`, `activities_all`, `swim_sessions`, `swim_laps`), tự cập nhật bản ghi trùng ngày/mã buổi tập để không bị lưu lặp khi chạy lại. | [`src/intervals_client.py`](./src/intervals_client.py) · [`src/storage.py`](./src/storage.py) |
-| **Kiểm tra dữ liệu & Lọc nhiễu** | Kiểm tra định dạng dữ liệu đầu vào và loại bỏ các giá trị cảm biến đo sai (như nhịp tim hoặc `SpO2` vượt ngưỡng hợp lý) trước khi tính điểm thể trạng (`0–100`) và thống kê 60 ngày. | [`src/models.py`](./src/models.py) · [`src/biometric_analyzer.py`](./src/biometric_analyzer.py) |
-| **Web Dashboard & Tài liệu API** | Cung cấp trang biểu đồ **FastAPI + Chart.js**, tài liệu API tương tác (**Swagger**) và cổng trả dữ liệu JSON (có kiểm tra mã truy cập) để kết nối hỏi đáp với công cụ AI. | [`src/dashboard.py`](./src/dashboard.py) · [`src/mcp_server.py`](./src/mcp_server.py) |
+| **Kháng nhiễu & Cảnh báo bất thường** | Kiểm tra định dạng dữ liệu đầu vào, tính **đường nền 30 ngày kháng nhiễu cảm biến (`IQR`)** để một ngày đo vọt không làm lệch `Z-score`, đồng thời tự động gắn cờ buổi tập chọn nhầm chế độ (`HIIT` nhịp tim thấp), quên tắt đồng hồ hoặc ghi trùng khung giờ từ hai thiết bị. | [`src/models.py`](./src/models.py) · [`src/biometric_analyzer.py`](./src/biometric_analyzer.py) |
+| **Web Dashboard & Tài liệu API** | Cung cấp trang biểu đồ **FastAPI + Chart.js** kèm thanh trạng thái chất lượng dữ liệu, các endpoint `/api/dashboard` & `/api/anomalies` (**Swagger**) và cổng trả dữ liệu JSON (có kiểm tra mã truy cập) để kết nối hỏi đáp với công cụ AI. | [`src/dashboard.py`](./src/dashboard.py) · [`src/mcp_server.py`](./src/mcp_server.py) |
 | **Độ ổn định & Kiểm thử tự động** | Tự động thử lại khi mạng chập chờn, kiểm tra tình trạng file dữ liệu khi khởi động, ẩn mã người dùng khỏi log, cấu hình **GitHub Actions** ngăn đẩy nhầm khóa API và chạy bộ kiểm thử **Pytest** (kèm chế độ 70 ngày dữ liệu mẫu). | [`tests/`](./tests/) · [`.github/workflows/ci.yml`](./.github/workflows/ci.yml) |
 
 ---

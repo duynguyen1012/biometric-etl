@@ -138,6 +138,7 @@ def _render_anomaly_guard_section(
     rhr_alerts = [a for a in alerts if a.code == "RHR_DAILY_OUTLIER_SPIKE"]
     hiit_alerts = [a for a in alerts if a.code == "HIIT_LOW_INTENSITY_MISMATCH"]
     idle_alerts = [a for a in alerts if a.code == "WORKOUT_EXCESSIVE_IDLE_TIME"]
+    overlap_alerts = [a for a in alerts if a.code == "OVERLAPPING_DUPLICATE_WORKOUT"]
 
     for alert in rhr_alerts:
         lines.append(f"- **⚠️ Ngoại lai sinh trắc học (`{alert.code}`):** {alert.detail_vi}")
@@ -161,6 +162,9 @@ def _render_anomaly_guard_section(
 
     for alert in idle_alerts:
         lines.append(f"- **⚠️ Chênh lệch thời gian tạm dừng (`{alert.code}`):** {alert.detail_vi}")
+
+    for alert in overlap_alerts:
+        lines.append(f"- **⚠️ Buổi tập trùng khung giờ / nghi ghi kép (`{alert.code}`):** {alert.detail_vi}")
 
     lines.append("")
     return lines
