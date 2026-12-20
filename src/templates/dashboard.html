@@ -6,7 +6,7 @@
   <title>Biometric & Multi-Sport Analytics Dashboard | biometric-etl</title>
   <meta name="description" content="Interactive smartwatch readiness, 5-zone heart rate, 30-day RHR/sleep baselines, Banister CTL/ATL/TSB curves, and multi-sport WoW/MoM analytics dashboard." />
   <meta property="og:title" content="Biometric & Multi-Sport Analytics Dashboard" />
-  <meta property="og:description" content="Interactive 70-day sample dashboard powered by Python ETL, SQLite WAL, FastAPI, and Chart.js." />
+  <meta property="og:description" content="Interactive 70-day sample dashboard powered by Python ETL, SQLite WAL, FastAPI, anomaly guard, Swagger API docs, and Chart.js." />
   <meta property="og:type" content="website" />
   <meta property="og:image" content="https://duynguyen1012.github.io/biometric-etl/assets/dashboard-preview.jpg" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230284c7'/%3E%3Ctext x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' font-family='Inter,Arial,sans-serif' font-size='34' font-weight='700' fill='white'%3EB%3C/text%3E%3C/svg%3E" />
@@ -24,7 +24,7 @@
 <body class="bg-slate-50 text-slate-800 antialiased min-h-screen">
   <!-- Top Navigation Header -->
   <header class="bg-white border-b border-slate-200 sticky top-0 z-20">
-    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 flex flex-wrap items-center justify-between gap-4">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3 flex flex-wrap items-center justify-between gap-3">
       <div class="flex items-center gap-3">
         <div class="w-10 h-10 rounded-xl bg-sky-600 text-white flex items-center justify-center font-bold text-lg shadow-sm">B</div>
         <div>
@@ -56,7 +56,7 @@
     </div>
   </header>
 
-  <main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+  <main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 space-y-4">
     <!-- Empty-State & Error Guidance Banners -->
     <div id="fetch-error-banner" class="hidden rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800"></div>
     <div id="empty-banner" class="hidden rounded-xl border border-sky-200 bg-sky-50 px-4 py-3 text-xs text-sky-900">
@@ -133,9 +133,9 @@
     </section>
 
     <!-- 2. PRIMARY HERO: Multi-Sport Workload, Volume & Intensity Breakdown -->
-    <section class="grid grid-cols-1 lg:grid-cols-12 gap-6">
-      <div class="card p-6 lg:col-span-8">
-        <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+    <section class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+      <div class="card p-5 lg:col-span-8">
+        <div class="flex flex-wrap items-center justify-between gap-3 mb-3">
           <div>
             <h2 id="ms-hero-title" class="text-base font-bold text-slate-900">Multi-Sport Workload & Intensity Breakdown</h2>
             <p class="text-xs text-slate-500">Compares ICU training load (Current vs Prior period) alongside average cardiovascular intensity (HR bpm) across sports</p>
@@ -145,17 +145,17 @@
             <span id="ms-pill-kcal" class="px-3 py-1 rounded-full bg-emerald-50 text-emerald-700 font-semibold border border-emerald-200">Calories: —</span>
           </div>
         </div>
-        <div class="h-72">
+        <div class="h-64">
           <canvas id="msHeroChart"></canvas>
         </div>
       </div>
 
-      <div class="card p-6 lg:col-span-4 flex flex-col justify-between">
+      <div class="card p-5 lg:col-span-4 flex flex-col justify-between">
         <div class="mb-2">
           <h2 id="ms-share-title" class="text-base font-bold text-slate-900">Training Load Distribution (%)</h2>
           <p class="text-xs text-slate-500">Proportional physiological load across endurance, racket, HIIT & strength modalities</p>
         </div>
-        <div class="h-64 flex items-center justify-center">
+        <div class="h-60 flex items-center justify-center">
           <canvas id="msShareChart"></canvas>
         </div>
       </div>
@@ -411,7 +411,7 @@
         anomalyBanner.classList.add('hidden');
       } else if (alerts.length === 0) {
         anomalyBanner.className = 'rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-2.5 text-xs text-emerald-900 flex flex-wrap items-center justify-between gap-2';
-        anomalyBanner.innerHTML = '<span><strong>Data-Quality &amp; Anomaly Guard: CLEAN</strong> • 0 sensor spikes, mode mismatches, or duplicate workouts in trailing 7d.</span><span class="text-[11px] font-medium text-emerald-700">IQR Outlier-Resistant 30d Baselines Active</span>';
+        anomalyBanner.innerHTML = '<span><strong>Data-Quality &amp; Anomaly Guard: CLEAN</strong> • 0 sensor spikes, mode mismatches, or duplicate workouts in trailing 7d.</span><span class="text-[11px] font-medium text-emerald-700">30d Reference Baseline Noise Filter Active (IQR)</span>';
       } else {
         const flagPills = flags.map(f => `<code class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 font-mono text-[11px]">${escapeHtml(f)}</code>`).join(' ');
         const itemsHtml = alerts.slice(0, 4).map(a => `<li><span class="font-semibold">[${escapeHtml(a.code)}]</span> ${escapeHtml(a.title)} <span class="text-amber-700">(${escapeHtml(a.timestamp_label)})</span></li>`).join('');

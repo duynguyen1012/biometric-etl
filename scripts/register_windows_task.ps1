@@ -19,9 +19,12 @@ $LogonTrigger.Delay = "PT30S"
 
 $Settings = New-ScheduledTaskSettingsSet `
     -StartWhenAvailable `
+    -Hidden `
     -AllowStartIfOnBatteries `
     -DontStopIfGoingOnBatteries `
     -MultipleInstances IgnoreNew `
+    -RestartCount 3 `
+    -RestartInterval (New-TimeSpan -Minutes 5) `
     -ExecutionTimeLimit (New-TimeSpan -Minutes 15)
 
 Register-ScheduledTask `
@@ -34,5 +37,5 @@ Register-ScheduledTask `
 
 $Registered = Get-ScheduledTask -TaskName $TaskName
 $Info = Get-ScheduledTaskInfo -TaskName $TaskName
-Write-Output ("Registered Task '{0}' | State={1} | StartWhenAvailable={2} | NextRunTime={3}" -f `
-    $Registered.TaskName, $Registered.State, $Registered.Settings.StartWhenAvailable, $Info.NextRunTime)
+Write-Output ("Registered Task '{0}' | State={1} | Hidden={2} | RestartCount={3} | StartWhenAvailable={4} | NextRunTime={5}" -f `
+    $Registered.TaskName, $Registered.State, $Registered.Settings.Hidden, $Registered.Settings.RestartCount, $Registered.Settings.StartWhenAvailable, $Info.NextRunTime)

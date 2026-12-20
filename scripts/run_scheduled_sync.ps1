@@ -40,11 +40,12 @@ if (-not (Test-Path $PythonExe)) {
     exit 1
 }
 
-# Wait up to 45s for internet after wake/logon before calling Intervals.icu & Google Drive
+# Wait up to 45s for internet (both Intervals.icu & Google APIs) after wake/logon
 $NetReady = $false
 for ($attempt = 1; $attempt -le 9; $attempt++) {
     try {
         $null = [System.Net.Dns]::GetHostAddresses("intervals.icu")
+        $null = [System.Net.Dns]::GetHostAddresses("www.googleapis.com")
         $NetReady = $true
         break
     } catch {
