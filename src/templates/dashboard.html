@@ -39,6 +39,9 @@
       </div>
 
       <div class="flex flex-wrap items-center gap-2">
+        <a id="btn-api-docs" href="/docs" target="_blank" rel="noopener noreferrer" class="px-3 py-1.5 rounded-lg border border-sky-200 bg-sky-50 hover:bg-sky-100 text-xs font-medium text-sky-700 shadow-sm transition" title="Open interactive Swagger OpenAPI documentation">
+          ⚡ API Docs
+        </a>
         <button id="btn-export-csv" type="button" onclick="exportWorkoutsCsv()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 shadow-sm transition" title="Download filtered workouts &amp; modality KPIs as Excel-ready UTF-8 CSV">
           ⬇ Export CSV
         </button>
@@ -287,7 +290,8 @@
   </main>
 
   <footer class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 text-center text-xs text-slate-400">
-    Biometric &amp; Multi-Sport ETL Pipeline • Python 3.11 + FastAPI + FastMCP + SQLite ·
+    Biometric &amp; Multi-Sport ETL Pipeline • Python 3.11 + FastAPI + SQLite ·
+    <a id="footer-api-docs" href="/docs" target="_blank" rel="noopener noreferrer" class="underline hover:text-slate-600">Swagger API</a> ·
     <a href="https://github.com/duynguyen1012/biometric-etl" target="_blank" rel="noopener noreferrer" class="underline hover:text-slate-600">GitHub Repo</a> ·
     <a href="https://www.linkedin.com/in/ducduynguyen1012" target="_blank" rel="noopener noreferrer" class="underline hover:text-slate-600">LinkedIn</a>
   </footer>
@@ -389,6 +393,11 @@
 
       if (data.is_demo) {
         document.getElementById('demo-badge').classList.remove('hidden');
+        document.getElementById('btn-api-docs').href = 'api.html';
+        document.getElementById('footer-api-docs').href = 'api.html';
+      } else {
+        document.getElementById('btn-api-docs').href = '/docs';
+        document.getElementById('footer-api-docs').href = '/docs';
       }
 
       const isEmpty = (!data.banister_60d_series || data.banister_60d_series.length === 0) &&

@@ -34,8 +34,8 @@
 | Thành phần | Cách triển khai thực tế | Mã nguồn |
 | :--- | :--- | :--- |
 | **Đồng bộ & Lưu trữ SQLite** | Gọi REST API lấy dữ liệu về cơ sở dữ liệu **SQLite gồm 4 bảng liên kết** (`wellness_daily`, `activities_all`, `swim_sessions`, `swim_laps`), tự cập nhật bản ghi trùng ngày/mã buổi tập để không bị lưu lặp khi chạy lại. | [`src/intervals_client.py`](./src/intervals_client.py) · [`src/storage.py`](./src/storage.py) |
-| **Kháng nhiễu & Cảnh báo bất thường** | Kiểm tra định dạng dữ liệu đầu vào, tính **đường nền 30 ngày kháng nhiễu cảm biến (`IQR`)** để một ngày đo vọt không làm lệch `Z-score`, đồng thời tự động gắn cờ buổi tập chọn nhầm chế độ (`HIIT` nhịp tim thấp), quên tắt đồng hồ hoặc ghi trùng khung giờ từ hai thiết bị. | [`src/models.py`](./src/models.py) · [`src/biometric_analyzer.py`](./src/biometric_analyzer.py) |
-| **Web Dashboard & Tài liệu API** | Cung cấp trang biểu đồ **FastAPI + Chart.js** kèm thanh trạng thái chất lượng dữ liệu, các endpoint `/api/dashboard` & `/api/anomalies` (**Swagger**) và cổng trả dữ liệu JSON (có kiểm tra mã truy cập) để kết nối hỏi đáp với công cụ AI. | [`src/dashboard.py`](./src/dashboard.py) · [`src/mcp_server.py`](./src/mcp_server.py) |
+| **Lọc nhiễu & Cảnh báo bất thường** | Kiểm tra lỗi dữ liệu trước khi lưu, tính **mức tham chiếu 30 ngày để lọc nhiễu cảm biến (`IQR`)** tránh lệch `Z-score` khi 1 ngày đo vọt, đồng thời tự động gắn cờ buổi tập chọn sai chế độ (`HIIT` nhịp tim thấp), quên tắt đồng hồ hoặc ghi trùng khung giờ. | [`src/models.py`](./src/models.py) · [`src/biometric_analyzer.py`](./src/biometric_analyzer.py) |
+| **Web Dashboard & Tài liệu API** | Cung cấp trang biểu đồ **FastAPI + Chart.js** kèm thanh trạng thái chất lượng dữ liệu, các endpoint `/api/dashboard` & `/api/anomalies` (**Swagger**) và API trả dữ liệu JSON phục vụ tích hợp. | [`src/dashboard.py`](./src/dashboard.py) · [`src/mcp_server.py`](./src/mcp_server.py) |
 | **Độ ổn định & Kiểm thử tự động** | Tự động thử lại khi mạng chập chờn, kiểm tra tình trạng file dữ liệu khi khởi động, ẩn mã người dùng khỏi log, cấu hình **GitHub Actions** ngăn đẩy nhầm khóa API và chạy bộ kiểm thử **Pytest** (kèm chế độ 70 ngày dữ liệu mẫu). | [`tests/`](./tests/) · [`.github/workflows/ci.yml`](./.github/workflows/ci.yml) |
 
 ---
@@ -59,7 +59,7 @@
       <img src="./docs/screenshots/pytest-coverage-gate.png" alt="Kết quả chạy kiểm thử tự động Pytest" width="100%" />
     </td>
     <td width="50%" valign="top">
-      <h4 align="center">Phản hồi JSON từ cổng truy vấn dữ liệu</h4>
+      <h4 align="center">Phản hồi JSON từ API tích hợp dữ liệu</h4>
       <img src="./docs/screenshots/fastmcp-json-response.png" alt="Kết quả JSON khi truy vấn tóm tắt thể trạng" width="100%" />
     </td>
   </tr>
