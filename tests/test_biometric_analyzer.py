@@ -941,3 +941,161 @@ def test_iqr_outlier_resistant_30d_baseline_and_overlapping_workouts() -> None:
     md = render_markdown_report(snap)
     assert "OVERLAPPING_DUPLICATE_WORKOUT" in md
     assert "nghi ghi kép" in md
+
+
+def test_incomplete_sleep_glitch_single_rhr_guard_enriched_telemetry_and_drive_md5(
+    tmp_path: Path,
+) -> None:
+    """Verify sleep-glitch filtering, single-day RHR outlier exclusion, 6 telemetry fields, MD5 guard, and full Drive history."""
+    import hashlib
+    import json
+    from src.intervals_client import IntervalsClient
+    from src.main import run_pipeline
+
+    analyzer = BiometricAnalyzer()
+    as_of = date(2026, 12, 26)
+    base_wellness = _make_huawei_wellness_series(
+        as_of,
+        days=30,
+        baseline_rhr=44.5,
+        recent_rhr=44.5,
+        recent_sleep_min=460.0,
+        recent_sleep_score=82.0,
+    )
+    # Inject 1 short watch-off/nap glitch (57 min, no sleep_score) and 1 single-day RHR spike (57 bpm)
+    noisy_wellness = []
+    for w in base_wellness:
+        if w.date == date(2026, 12, 23):
+            noisy_wellness.append(
+                w.model_copy(
+                    update={"sleep_total_min": 57.0, "sleep_score": None, "sleep_quality": None}
+                )
+            )
+        elif w.date == date(2026, 12, 24):
+            noisy_wellness.append(w.model_copy(update={"rhr_bpm": 57.0}))
+        else:
+            noisy_wellness.append(w)
+
+    snap = analyzer.build_weekly_snapshot(noisy_wellness, [], as_of_date=as_of)
+    assert "SLEEP_DATA_INCOMPLETE_GLITCH" in snap.anomaly_flags
+    assert "RHR_DAILY_OUTLIER_SPIKE" in snap.anomaly_flags
+
+    # Single-day sleep fragment excluded so avg_7d stays ~460 min (6 valid nights)
+    sleep_comp = snap.biometric_baselines["sleep_total_min"]
+    assert sleep_comp.days_7d == 6
+    assert sleep_comp.avg_7d is not None and sleep_comp.avg_7d >= 455.0
+
+    # Single-day +12.5 bpm RHR outlier excluded from avg_7d (6 valid days around 44.5 bpm)
+    rhr_comp = snap.biometric_baselines["rhr_bpm"]
+    assert rhr_comp.days_7d == 6
+    assert rhr_comp.avg_7d is not None and rhr_comp.avg_7d < 45.2
+
+    md = render_markdown_report(snap)
+    assert "SLEEP_DATA_INCOMPLETE_GLITCH" in md
+    assert "`2026-12-23` |" in md and "0.95 ⚠️" in md
+    assert "`2026-12-24` | 57 ⚠️ |" in md
+
+    # Verify 2+ high RHR days in 7d are NOT excluded (preserves real illness/fever detection!)
+    multi_spike_wellness = [
+        w.model_copy(update={"rhr_bpm": 57.0})
+        if w.date in {date(2026, 12, 24), date(2026, 12, 25)}
+        else w
+        for w in base_wellness
+    ]
+    snap_multi = analyzer.build_weekly_snapshot(multi_spike_wellness, [], as_of_date=as_of)
+    assert snap_multi.biometric_baselines["rhr_bpm"].days_7d == 7
+    assert snap_multi.biometric_baselines["rhr_bpm"].avg_7d is not None
+    assert snap_multi.biometric_baselines["rhr_bpm"].avg_7d > 47.0
+
+    # Verify 6 enriched wearable telemetry fields parse & persist through SQLite auto-migration
+    cfg = Settings(intervals_athlete_id="i000000", intervals_api_key="test_key")  # type: ignore[arg-type]
+    client = IntervalsClient(cfg)
+    enriched = client.parse_activity_record(
+        {
+            "id": "act_enriched_1",
+            "start_date_local": "2026-12-25T06:24:48",
+            "type": "Walk",
+            "name": "Morning Brisk Walk",
+            "moving_time": 374,
+            "elapsed_time": 583,
+            "distance": 526.0,
+            "calories": 66.0,
+            "average_heartrate": 140.0,
+            "max_heartrate": 172.0,
+            "icu_training_load": 5.0,
+            "source": "HUAWEI",
+            "device_name": "HUAWEI NIKI",
+            "average_speed": 1.407,
+            "total_elevation_gain": 3.0,
+            "average_cadence": 67.05,
+            "icu_hrr": {"hrr": 19},
+        }
+    )
+    client.close()
+    assert enriched is not None
+    assert enriched.source == "HUAWEI"
+    assert enriched.device_name == "HUAWEI NIKI"
+    assert enriched.average_speed_mps == pytest.approx(1.41, abs=0.01)
+    assert enriched.elevation_gain_m == pytest.approx(3.0)
+    assert enriched.avg_cadence == pytest.approx(67.05)
+    assert enriched.hr_recovery_bpm == 19
+
+    db_path = tmp_path / "enriched.db"
+    store = BiometricStorage(db_path)
+    store.upsert_activities([enriched])
+    loaded_all = store.get_all_activities()
+    assert len(loaded_all) == 1
+    assert loaded_all[0].device_name == "HUAWEI NIKI"
+    assert loaded_all[0].hr_recovery_bpm == 19
+    assert loaded_all[0].average_speed_mps == pytest.approx(1.41, abs=0.01)
+
+    # Verify GoogleDriveExporter MD5 checksum validation (match passes, mismatch raises)
+    payload_file = tmp_path / "verify_md5.json"
+    payload_file.write_text('{"ok": true}', encoding="utf-8")
+    good_md5 = hashlib.md5(payload_file.read_bytes()).hexdigest()
+    drive_cfg = Settings(gdrive_folder_id="f_md5")
+    mock_drive_ok = MagicMock()
+    mock_drive_ok.files.return_value.list.return_value.execute.return_value = {
+        "files": [{"id": "id_1", "name": "verify_md5.json"}]
+    }
+    mock_drive_ok.files.return_value.update.return_value.execute.return_value = {
+        "id": "id_1",
+        "name": "verify_md5.json",
+        "md5Checksum": good_md5,
+    }
+    exp_ok = GoogleDriveExporter(drive_cfg, drive_service=mock_drive_ok, sleep_fn=lambda _: None)
+    assert exp_ok.upload_or_overwrite(payload_file, "verify_md5.json", "application/json") == "id_1"
+
+    mock_drive_bad = MagicMock()
+    mock_drive_bad.files.return_value.list.return_value.execute.return_value = {
+        "files": [{"id": "id_1", "name": "verify_md5.json"}]
+    }
+    mock_drive_bad.files.return_value.update.return_value.execute.return_value = {
+        "id": "id_1",
+        "name": "verify_md5.json",
+        "md5Checksum": "0" * 32,
+    }
+    exp_bad = GoogleDriveExporter(drive_cfg, drive_service=mock_drive_bad, sleep_fn=lambda _: None)
+    with pytest.raises(RuntimeError, match="MD5 mismatch"):
+        exp_bad.upload_or_overwrite(payload_file, "verify_md5.json", "application/json")
+
+    # Verify run_pipeline attaches full history & data_coverage to exported Drive JSON
+    pipe_db = tmp_path / "pipe_full.db"
+    pipe_exp = tmp_path / "pipe_exports"
+    pipe_cfg = Settings(sqlite_db_path=pipe_db, local_export_dir=pipe_exp)
+    run_pipeline(
+        pipe_cfg,
+        days=70,
+        dry_run=True,
+        mock=True,
+        as_of_date=as_of,
+        db_path_override=pipe_db,
+        export_dir_override=pipe_exp,
+    )
+    exported_json = json.loads((pipe_exp / "latest_weekly_snapshot.json").read_text(encoding="utf-8"))
+    assert exported_json["data_coverage"]["total_wellness_days"] >= 70
+    assert exported_json["data_coverage"]["total_activities"] > 100
+    assert len(exported_json["wellness_history_full"]) == exported_json["data_coverage"]["total_wellness_days"]
+    assert len(exported_json["activities_history_full"]) == exported_json["data_coverage"]["total_activities"]
+    exported_md = (pipe_exp / "latest_weekly_biometric_report.md").read_text(encoding="utf-8")
+    assert "Phạm vi kho dữ liệu đã đồng bộ" in exported_md

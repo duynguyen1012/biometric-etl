@@ -587,7 +587,7 @@ def test_dashboard_html_xss_and_filter_attribute_safety(tmp_path: Path) -> None:
         assert detailed_health["latest_recorded_date"] == "2026-11-29"
 
         openapi = client.get("/openapi.json").json()
-        assert openapi["info"]["version"] == "3.3.0"
+        assert openapi["info"]["version"] == "3.4.0"
         assert "/api/dashboard" in openapi["paths"]
         assert "/api/anomalies" in openapi["paths"]
         assert "exportWorkoutsCsv" in ui

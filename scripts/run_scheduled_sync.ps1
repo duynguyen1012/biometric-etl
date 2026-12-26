@@ -1,5 +1,6 @@
 param(
-    [int]$Days = 70,
+    [int]$Days = 90,
+    [int]$CooldownHours = 4,
     [switch]$Force
 )
 
@@ -12,7 +13,8 @@ if (-not (Test-Path $DataDir)) {
 }
 
 $LogPath = Join-Path $DataDir "scheduled_sync.log"
-$StampFile = Join-Path $DataDir "last_scheduled_sync_date.txt"
+$StampFile = Join-Path $DataDir "last_scheduled_sync_utc.txt"
+$LockFile = Join-Path $DataDir "scheduled_sync.lock"
 $PythonExe = Join-Path $RepoRoot ".venv\Scripts\python.exe"
 
 function Write-SyncLog([string]$Message) {
@@ -26,12 +28,27 @@ if ((Test-Path $LogPath) -and ((Get-Item $LogPath).Length -gt 204800)) {
     Set-Content -Path $LogPath -Value $TailLines -Encoding UTF8
 }
 
-$TodayKey = (Get-Date).ToString("yyyy-MM-dd")
-if (-not $Force -and (Test-Path $StampFile)) {
-    $LastSynced = (Get-Content -Path $StampFile -Raw -ErrorAction SilentlyContinue).Trim()
-    if ($LastSynced -eq $TodayKey) {
-        Write-SyncLog "Skipped duplicate trigger: already synced successfully today ($TodayKey)."
+# Guard against overlapping sync invocations (ignore stale locks older than 20 minutes)
+if (Test-Path $LockFile) {
+    $LockAge = (Get-Date) - (Get-Item $LockFile).LastWriteTime
+    if ($LockAge.TotalMinutes -lt 20) {
+        Write-SyncLog ("Skipped overlapping trigger: active lockfile age {0:N1} min." -f $LockAge.TotalMinutes)
         exit 0
+    }
+    Write-SyncLog ("Removing stale lockfile older than 20 min ({0:N1} min)." -f $LockAge.TotalMinutes)
+    Remove-Item -Path $LockFile -Force -ErrorAction SilentlyContinue
+}
+
+# Cooldown check (default 4h so morning 07:30 + evening 21:30 both run cleanly)
+if (-not $Force -and (Test-Path $StampFile)) {
+    $RawStamp = (Get-Content -Path $StampFile -Raw -ErrorAction SilentlyContinue).Trim()
+    $LastUtc = [datetime]::MinValue
+    if ([datetime]::TryParse($RawStamp, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::RoundtripKind, [ref]$LastUtc)) {
+        $ElapsedHours = ([datetime]::UtcNow - $LastUtc.ToUniversalTime()).TotalHours
+        if ($ElapsedHours -lt $CooldownHours) {
+            Write-SyncLog ("Skipped duplicate trigger: last sync succeeded {0:N2}h ago (< {1}h cooldown)." -f $ElapsedHours, $CooldownHours)
+            exit 0
+        }
     }
 }
 
@@ -54,10 +71,11 @@ for ($attempt = 1; $attempt -le 9; $attempt++) {
 }
 
 if (-not $NetReady) {
-    Write-SyncLog "WARNING: Network DNS not ready after 45s wait; aborting without locking today's stamp."
+    Write-SyncLog "WARNING: Network DNS not ready after 45s wait; aborting without updating cooldown stamp."
     exit 2
 }
 
+Set-Content -Path $LockFile -Value ([datetime]::UtcNow.ToString("o")) -NoNewline -Encoding UTF8
 Write-SyncLog "Starting scheduled Biometric ETL sync (--days $Days)..."
 Push-Location $RepoRoot
 try {
@@ -68,13 +86,14 @@ try {
     $ErrorActionPreference = $PrevEAP
 } finally {
     Pop-Location
+    Remove-Item -Path $LockFile -Force -ErrorAction SilentlyContinue
 }
 
 if ($ExitCode -eq 0) {
-    Set-Content -Path $StampFile -Value $TodayKey -NoNewline -Encoding UTF8
-    Write-SyncLog "SUCCESS: Synced Intervals.icu -> SQLite -> Google Drive for $TodayKey."
+    Set-Content -Path $StampFile -Value ([datetime]::UtcNow.ToString("o")) -NoNewline -Encoding UTF8
+    Write-SyncLog "SUCCESS: Synced Intervals.icu -> SQLite -> Google Drive (--days $Days)."
     exit 0
 } else {
-    Write-SyncLog "ERROR: Pipeline exited with code $ExitCode (stamp not updated so retry remains eligible)."
+    Write-SyncLog "ERROR: Pipeline exited with code $ExitCode (cooldown stamp not updated so retry remains eligible)."
     exit $ExitCode
 }

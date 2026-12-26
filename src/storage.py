@@ -148,6 +148,12 @@ class BiometricStorage:
                     max_hr REAL,
                     icu_training_load REAL,
                     trimp REAL,
+                    source TEXT,
+                    device_name TEXT,
+                    average_speed_mps REAL,
+                    elevation_gain_m REAL,
+                    avg_cadence REAL,
+                    hr_recovery_bpm INTEGER,
                     hr_zones_json TEXT,
                     updated_at TEXT NOT NULL
                 );
@@ -233,6 +239,12 @@ class BiometricStorage:
                 {
                     "elapsed_time_sec": "REAL",
                     "trimp": "REAL",
+                    "source": "TEXT",
+                    "device_name": "TEXT",
+                    "average_speed_mps": "REAL",
+                    "elevation_gain_m": "REAL",
+                    "avg_cadence": "REAL",
+                    "hr_recovery_bpm": "INTEGER",
                     "hr_zones_json": "TEXT",
                 },
             )
@@ -329,6 +341,12 @@ class BiometricStorage:
                 act.max_hr,
                 act.icu_training_load,
                 act.trimp,
+                act.source,
+                act.device_name,
+                act.average_speed_mps,
+                act.elevation_gain_m,
+                act.avg_cadence,
+                act.hr_recovery_bpm,
                 json.dumps(act.hr_zone_sec) if act.hr_zone_sec else None,
                 now_iso,
             )
@@ -340,9 +358,10 @@ class BiometricStorage:
                 INSERT INTO activities_all (
                     activity_id, start_date_local, activity_date, type, name,
                     moving_time_sec, elapsed_time_sec, distance_m, calories, avg_hr, max_hr,
-                    icu_training_load, trimp, hr_zones_json, updated_at
+                    icu_training_load, trimp, source, device_name, average_speed_mps,
+                    elevation_gain_m, avg_cadence, hr_recovery_bpm, hr_zones_json, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(activity_id) DO UPDATE SET
                     start_date_local = excluded.start_date_local,
                     activity_date = excluded.activity_date,
@@ -356,6 +375,12 @@ class BiometricStorage:
                     max_hr = excluded.max_hr,
                     icu_training_load = excluded.icu_training_load,
                     trimp = COALESCE(excluded.trimp, activities_all.trimp),
+                    source = COALESCE(excluded.source, activities_all.source),
+                    device_name = COALESCE(excluded.device_name, activities_all.device_name),
+                    average_speed_mps = COALESCE(excluded.average_speed_mps, activities_all.average_speed_mps),
+                    elevation_gain_m = COALESCE(excluded.elevation_gain_m, activities_all.elevation_gain_m),
+                    avg_cadence = COALESCE(excluded.avg_cadence, activities_all.avg_cadence),
+                    hr_recovery_bpm = COALESCE(excluded.hr_recovery_bpm, activities_all.hr_recovery_bpm),
                     hr_zones_json = COALESCE(excluded.hr_zones_json, activities_all.hr_zones_json),
                     updated_at = excluded.updated_at;
                 """,
@@ -511,6 +536,33 @@ class BiometricStorage:
             )
             return [Wellness(**dict(row)) for row in cursor.fetchall()]
 
+    def get_all_wellness(self, *, max_date: date | None = None) -> list[Wellness]:
+        """Fetch complete stored wellness history ordered chronologically."""
+        with self._connect(readonly=True) as conn:
+            if max_date is not None:
+                cursor = conn.execute(
+                    """
+                    SELECT date, rhr_bpm, sleep_total_min, sleep_score, sleep_quality,
+                           steps, vo2max, weight_kg, ctl, atl, ramp_rate,
+                           hrv_ms, sleep_n3_min, sleep_rem_min, sleep_light_min, spo2_pct
+                    FROM wellness_daily
+                    WHERE date <= ?
+                    ORDER BY date ASC;
+                    """,
+                    (max_date.isoformat(),),
+                )
+            else:
+                cursor = conn.execute(
+                    """
+                    SELECT date, rhr_bpm, sleep_total_min, sleep_score, sleep_quality,
+                           steps, vo2max, weight_kg, ctl, atl, ramp_rate,
+                           hrv_ms, sleep_n3_min, sleep_rem_min, sleep_light_min, spo2_pct
+                    FROM wellness_daily
+                    ORDER BY date ASC;
+                    """
+                )
+            return [Wellness(**dict(row)) for row in cursor.fetchall()]
+
     @staticmethod
     def _row_to_activity(row: sqlite3.Row) -> ActivityRecord:
         data = dict(row)
@@ -535,13 +587,43 @@ class BiometricStorage:
                 """
                 SELECT activity_id, start_date_local, activity_date, type, name,
                        moving_time_sec, elapsed_time_sec, distance_m, calories, avg_hr, max_hr,
-                       icu_training_load, trimp, hr_zones_json
+                       icu_training_load, trimp, source, device_name, average_speed_mps,
+                       elevation_gain_m, avg_cadence, hr_recovery_bpm, hr_zones_json
                 FROM activities_all
                 WHERE activity_date >= ? AND activity_date <= ?
                 ORDER BY start_date_local ASC;
                 """,
                 (start_date.isoformat(), end_date.isoformat()),
             )
+            return [self._row_to_activity(row) for row in cursor.fetchall()]
+
+    def get_all_activities(self, *, max_date: date | None = None) -> list[ActivityRecord]:
+        """Fetch complete stored multi-sport activity history ordered chronologically."""
+        with self._connect(readonly=True) as conn:
+            if max_date is not None:
+                cursor = conn.execute(
+                    """
+                    SELECT activity_id, start_date_local, activity_date, type, name,
+                           moving_time_sec, elapsed_time_sec, distance_m, calories, avg_hr, max_hr,
+                           icu_training_load, trimp, source, device_name, average_speed_mps,
+                           elevation_gain_m, avg_cadence, hr_recovery_bpm, hr_zones_json
+                    FROM activities_all
+                    WHERE activity_date <= ?
+                    ORDER BY start_date_local ASC;
+                    """,
+                    (max_date.isoformat(),),
+                )
+            else:
+                cursor = conn.execute(
+                    """
+                    SELECT activity_id, start_date_local, activity_date, type, name,
+                           moving_time_sec, elapsed_time_sec, distance_m, calories, avg_hr, max_hr,
+                           icu_training_load, trimp, source, device_name, average_speed_mps,
+                           elevation_gain_m, avg_cadence, hr_recovery_bpm, hr_zones_json
+                    FROM activities_all
+                    ORDER BY start_date_local ASC;
+                    """
+                )
             return [self._row_to_activity(row) for row in cursor.fetchall()]
 
     def get_recent_activities(
@@ -570,7 +652,8 @@ class BiometricStorage:
                 f"""
                 SELECT activity_id, start_date_local, activity_date, type, name,
                        moving_time_sec, elapsed_time_sec, distance_m, calories, avg_hr, max_hr,
-                       icu_training_load, trimp, hr_zones_json
+                       icu_training_load, trimp, source, device_name, average_speed_mps,
+                       elevation_gain_m, avg_cadence, hr_recovery_bpm, hr_zones_json
                 FROM activities_all
                 {where_sql}
                 ORDER BY start_date_local DESC;

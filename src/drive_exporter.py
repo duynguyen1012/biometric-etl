@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import logging
 import os
@@ -171,6 +172,7 @@ class GoogleDriveExporter:
         )
         search_resp = self._execute_with_retry(search_req, f"list('{remote_filename}')")
         existing_files = search_resp.get("files", [])
+        local_md5 = hashlib.md5(local_path.read_bytes()).hexdigest()
         media = MediaFileUpload(str(local_path), mimetype=mime_type, resumable=False)
 
         if existing_files:
@@ -179,10 +181,20 @@ class GoogleDriveExporter:
                 fileId=target_id,
                 media_body=media,
                 supportsAllDrives=True,
-                fields="id, name",
+                fields="id, name, md5Checksum, size, modifiedTime",
             )
             updated = self._execute_with_retry(update_req, f"update('{remote_filename}')")
-            logger.info("Overwrote existing Google Drive file '%s'.", remote_filename)
+            remote_md5 = updated.get("md5Checksum")
+            if remote_md5 and str(remote_md5).lower() != local_md5.lower():
+                raise RuntimeError(
+                    f"Google Drive MD5 mismatch for '{remote_filename}': "
+                    f"local={local_md5} != remote={remote_md5}"
+                )
+            logger.info(
+                "Overwrote existing Google Drive file '%s' (md5=%s verified).",
+                remote_filename,
+                local_md5 if remote_md5 else f"{local_md5} [unreported]",
+            )
             return str(updated["id"])
 
         try:
@@ -190,9 +202,15 @@ class GoogleDriveExporter:
                 body={"name": remote_filename, "parents": [self.folder_id]},
                 media_body=media,
                 supportsAllDrives=True,
-                fields="id, name",
+                fields="id, name, md5Checksum, size, modifiedTime",
             )
             created = self._execute_with_retry(create_req, f"create('{remote_filename}')")
+            remote_md5 = created.get("md5Checksum")
+            if remote_md5 and str(remote_md5).lower() != local_md5.lower():
+                raise RuntimeError(
+                    f"Google Drive MD5 mismatch for '{remote_filename}': "
+                    f"local={local_md5} != remote={remote_md5}"
+                )
         except HttpError as exc:
             raw_body = (
                 exc.content.decode("utf-8", errors="ignore")
@@ -209,7 +227,11 @@ class GoogleDriveExporter:
                 ) from exc
             raise
 
-        logger.info("Created new Google Drive file '%s' in target folder.", remote_filename)
+        logger.info(
+            "Created new Google Drive file '%s' in target folder (md5=%s verified).",
+            remote_filename,
+            local_md5 if remote_md5 else f"{local_md5} [unreported]",
+        )
         return str(created["id"])
 
     def publish_snapshot_files(self, md_path: Path, json_path: Path) -> dict[str, str]:

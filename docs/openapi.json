@@ -3,7 +3,7 @@
   "info": {
     "title": "Biometric & Multi-Sport Analytics API",
     "description": "REST API powering physiological readiness (`0-100`), 30-day Z-score baselines, Banister `CTL/ATL/TSB/ACWR` curves, 5-zone HR polarization, and multi-sport `WoW`/`MoM` KPIs.",
-    "version": "3.3.0"
+    "version": "3.4.0"
   },
   "paths": {
     "/api/health": {
@@ -232,6 +232,76 @@
             ],
             "title": "Trimp"
           },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "device_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device Name"
+          },
+          "average_speed_mps": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Average Speed Mps"
+          },
+          "elevation_gain_m": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Elevation Gain M"
+          },
+          "avg_cadence": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avg Cadence"
+          },
+          "hr_recovery_bpm": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hr Recovery Bpm"
+          },
           "hr_zone_sec": {
             "items": {
               "type": "integer"
@@ -259,6 +329,7 @@
               "HIIT_LOW_INTENSITY_MISMATCH",
               "WORKOUT_EXCESSIVE_IDLE_TIME",
               "RHR_DAILY_OUTLIER_SPIKE",
+              "SLEEP_DATA_INCOMPLETE_GLITCH",
               "OVERLAPPING_DUPLICATE_WORKOUT"
             ],
             "title": "Code"
@@ -642,6 +713,73 @@
         ],
         "title": "DashboardPayload",
         "description": "Validated API response schema powering both live FastAPI UI and static demo HTML."
+      },
+      "DataCoverageSummary": {
+        "properties": {
+          "total_wellness_days": {
+            "type": "integer",
+            "title": "Total Wellness Days",
+            "default": 0
+          },
+          "total_activities": {
+            "type": "integer",
+            "title": "Total Activities",
+            "default": 0
+          },
+          "total_swim_sessions": {
+            "type": "integer",
+            "title": "Total Swim Sessions",
+            "default": 0
+          },
+          "history_start_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "History Start Date"
+          },
+          "history_end_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "History End Date"
+          },
+          "watch_devices": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Watch Devices"
+          },
+          "available_wellness_fields": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Available Wellness Fields"
+          },
+          "unavailable_wellness_fields": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Unavailable Wellness Fields"
+          }
+        },
+        "type": "object",
+        "title": "DataCoverageSummary",
+        "description": "Audit summary of full warehouse history synced and attached to the Drive JSON snapshot."
       },
       "HRZoneDistribution": {
         "properties": {
@@ -1882,6 +2020,23 @@
             },
             "type": "array",
             "title": "Anomaly Alerts"
+          },
+          "data_coverage": {
+            "$ref": "#/components/schemas/DataCoverageSummary"
+          },
+          "wellness_history_full": {
+            "items": {
+              "$ref": "#/components/schemas/Wellness"
+            },
+            "type": "array",
+            "title": "Wellness History Full"
+          },
+          "activities_history_full": {
+            "items": {
+              "$ref": "#/components/schemas/ActivityRecord"
+            },
+            "type": "array",
+            "title": "Activities History Full"
           }
         },
         "type": "object",

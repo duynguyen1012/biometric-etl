@@ -485,6 +485,17 @@ class IntervalsClient:
         )
         load = self._nullable_float(act.get("icu_training_load"), non_negative=True)
         trimp = self._positive_float(act.get("trimp"))
+        source = str(act.get("source") or "").strip() or None
+        device_name = str(act.get("device_name") or "").strip() or None
+        average_speed_mps = self._positive_float(act.get("average_speed"))
+        elevation_gain_m = self._nullable_float(
+            act.get("total_elevation_gain"), non_negative=True
+        )
+        avg_cadence = self._positive_float(act.get("average_cadence"))
+        hrr_obj = act.get("icu_hrr")
+        hr_recovery_bpm = (
+            self._positive_int(hrr_obj.get("hrr")) if isinstance(hrr_obj, dict) else None
+        )
         hr_zone_sec = self.normalize_hr_zone_times(act.get("icu_hr_zone_times"))
 
         # Skip empty planned/deleted shell entries that carry zero duration, distance, calories, and load
@@ -505,6 +516,12 @@ class IntervalsClient:
             max_hr=max_hr,
             icu_training_load=load,
             trimp=trimp,
+            source=source,
+            device_name=device_name,
+            average_speed_mps=average_speed_mps,
+            elevation_gain_m=elevation_gain_m,
+            avg_cadence=avg_cadence,
+            hr_recovery_bpm=hr_recovery_bpm,
             hr_zone_sec=hr_zone_sec,
         )
 

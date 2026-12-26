@@ -136,12 +136,16 @@ def _render_anomaly_guard_section(
     lines.append(f"- **Cờ cảnh báo chất lượng dữ liệu:** {flag_badges} (`{len(alerts)}` mục cần lưu ý)")
 
     rhr_alerts = [a for a in alerts if a.code == "RHR_DAILY_OUTLIER_SPIKE"]
+    sleep_alerts = [a for a in alerts if a.code == "SLEEP_DATA_INCOMPLETE_GLITCH"]
     hiit_alerts = [a for a in alerts if a.code == "HIIT_LOW_INTENSITY_MISMATCH"]
     idle_alerts = [a for a in alerts if a.code == "WORKOUT_EXCESSIVE_IDLE_TIME"]
     overlap_alerts = [a for a in alerts if a.code == "OVERLAPPING_DUPLICATE_WORKOUT"]
 
     for alert in rhr_alerts:
         lines.append(f"- **⚠️ Ngoại lai sinh trắc học (`{alert.code}`):** {alert.detail_vi}")
+
+    for alert in sleep_alerts:
+        lines.append(f"- **⚠️ Dữ liệu ngủ thiếu (`{alert.code}`):** {alert.detail_vi}")
 
     if hiit_alerts:
         flagged_ids = {a.reference_id for a in hiit_alerts}
@@ -214,6 +218,9 @@ def render_markdown_report(snapshot: WeeklySnapshot) -> str:
     rhr_outlier_dates = {
         a.reference_id for a in anomaly_alerts if a.code == "RHR_DAILY_OUTLIER_SPIKE"
     }
+    sleep_glitch_dates = {
+        a.reference_id for a in anomaly_alerts if a.code == "SLEEP_DATA_INCOMPLETE_GLITCH"
+    }
     flagged_activity_ids = {
         a.reference_id for a in anomaly_alerts if a.category == "activity"
     }
@@ -247,6 +254,18 @@ def render_markdown_report(snapshot: WeeklySnapshot) -> str:
         f"- **Trạng thái Anomaly Guard:** "
         f"`{'CLEAN (0 cảnh báo)' if not anomaly_alerts else f'{len(anomaly_alerts)} CẢNH BÁO DỮ LIỆU'}`"
     )
+    dc = snapshot.data_coverage
+    if dc.total_wellness_days > 0:
+        dev_str = ", ".join(dc.watch_devices) if dc.watch_devices else "Unknown"
+        rng_str = (
+            f"{dc.history_start_date.isoformat()} → {dc.history_end_date.isoformat()}"
+            if dc.history_start_date and dc.history_end_date
+            else "—"
+        )
+        lines.append(
+            f"- **Phạm vi kho dữ liệu đã đồng bộ:** `{dc.total_wellness_days} ngày Wellness` & "
+            f"`{dc.total_activities} buổi tập` (`{rng_str}`) | Thiết bị: `{dev_str}`"
+        )
     lines.append("")
     lines.extend(
         _render_anomaly_guard_section(anomaly_flags, anomaly_alerts, snapshot.activities_7d)
@@ -331,10 +350,13 @@ def render_markdown_report(snapshot: WeeklySnapshot) -> str:
             rhr_cell = _fmt_num(w.rhr_bpm, 0)
             if w.date.isoformat() in rhr_outlier_dates and w.rhr_bpm is not None:
                 rhr_cell = f"{rhr_cell} ⚠️"
+            sleep_cell = _fmt_num(w.sleep_hours, 2)
+            if w.date.isoformat() in sleep_glitch_dates and w.sleep_hours is not None:
+                sleep_cell = f"{sleep_cell} ⚠️"
             cells = [
                 f"`{w.date.isoformat()}`",
                 rhr_cell,
-                _fmt_num(w.sleep_hours, 2),
+                sleep_cell,
                 _fmt_num(w.sleep_score, 0),
                 w.sleep_quality_label,
                 f"{w.steps:,}" if w.steps is not None else "—",

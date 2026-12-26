@@ -23,6 +23,7 @@ from src.intervals_client import IntervalsClient
 from src.models import (
     ActivityRecord,
     CleanedSwimSession,
+    DataCoverageSummary,
     RawSwimLap,
     WeeklySnapshot,
     Wellness,
@@ -369,6 +370,55 @@ def generate_mock_dataset(
     return wellness_list, all_activities, swim_sessions
 
 
+def _build_data_coverage(
+    all_wellness: list[Wellness],
+    all_activities: list[ActivityRecord],
+    all_swims: list[CleanedSwimSession],
+    unavailable_metrics: list[str],
+) -> DataCoverageSummary:
+    """Summarize full warehouse history coverage & wearable fields attached to snapshot JSON."""
+    all_dates: list[date] = (
+        [w.date for w in all_wellness]
+        + [a.activity_date for a in all_activities]
+        + [s.session_date for s in all_swims]
+    )
+    watch_devices = sorted(
+        {a.device_name.strip() for a in all_activities if a.device_name and a.device_name.strip()}
+    )
+    wellness_check_fields = (
+        "rhr_bpm",
+        "sleep_total_min",
+        "sleep_score",
+        "sleep_quality",
+        "steps",
+        "vo2max",
+        "weight_kg",
+        "ctl",
+        "atl",
+        "ramp_rate",
+        "hrv_ms",
+        "sleep_n3_min",
+        "sleep_rem_min",
+        "sleep_light_min",
+        "spo2_pct",
+    )
+    available_fields = [
+        fname
+        for fname in wellness_check_fields
+        if any(getattr(w, fname) is not None for w in all_wellness)
+    ]
+    return DataCoverageSummary(
+        total_wellness_days=len(all_wellness),
+        total_activities=len(all_activities),
+        total_swim_sessions=len(all_swims),
+        history_start_date=min(all_dates) if all_dates else None,
+        history_end_date=max(all_dates) if all_dates else None,
+        watch_devices=watch_devices,
+        available_wellness_fields=available_fields,
+        unavailable_wellness_fields=list(unavailable_metrics),
+    )
+
+
 def run_pipeline(
     settings: Settings,
     *,
@@ -487,6 +537,24 @@ def run_pipeline(
         as_of_date=target_date,
         activities=historical_activities,
         force_include_monthly=include_monthly,
+    )
+
+    # Attach complete warehouse history strictly to exported Drive JSON snapshot
+    all_wellness = storage.get_all_wellness(max_date=target_date)
+    all_activities = storage.get_all_activities(max_date=target_date)
+    all_swims = storage.get_swim_sessions_range(date(2000, 1, 1), target_date)
+    coverage = _build_data_coverage(
+        all_wellness=all_wellness,
+        all_activities=all_activities,
+        all_swims=all_swims,
+        unavailable_metrics=snapshot.unavailable_metrics,
+    )
+    snapshot = snapshot.model_copy(
+        update={
+            "data_coverage": coverage,
+            "wellness_history_full": all_wellness,
+            "activities_history_full": all_activities,
+        }
     )
 
     if os.getenv("GITHUB_ACTIONS", "").lower() == "true":

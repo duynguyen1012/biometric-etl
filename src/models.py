@@ -25,6 +25,7 @@ WORKOUT_IDLE_GAP_MIN_SEC: float = 600.0
 WORKOUT_IDLE_RATIO_THRESHOLD: float = 1.5
 WORKOUT_IDLE_ABSOLUTE_SEC: float = 1800.0
 RHR_DAILY_OUTLIER_DELTA_BPM: float = 8.0
+SLEEP_INCOMPLETE_MAX_MIN: float = 150.0
 OVERLAPPING_WORKOUT_MIN_SEC: float = 300.0
 OVERLAPPING_WORKOUT_MIN_RATIO: float = 0.5
 
@@ -195,6 +196,15 @@ class Wellness(BaseModel):
         return SLEEP_QUALITY_LABELS.get(self.sleep_quality, str(self.sleep_quality))
 
 
+def is_incomplete_sleep_fragment(wellness: Wellness) -> bool:
+    """Return True for short nap/watch-off fragments (<2.5h with no sleep score) mistaken for night sleep."""
+    return (
+        wellness.sleep_total_min is not None
+        and 0.0 < wellness.sleep_total_min < SLEEP_INCOMPLETE_MAX_MIN
+        and wellness.sleep_score is None
+    )
+
+
 class ActivityRecord(BaseModel):
     """Universal multi-sport workout record stored in `activities_all`."""
 
@@ -213,6 +223,12 @@ class ActivityRecord(BaseModel):
     max_hr: float | None = Field(default=None, ge=0.0)
     icu_training_load: float | None = Field(default=None, ge=0.0)
     trimp: float | None = Field(default=None, ge=0.0)
+    source: str | None = None
+    device_name: str | None = None
+    average_speed_mps: float | None = Field(default=None, ge=0.0)
+    elevation_gain_m: float | None = Field(default=None, ge=0.0)
+    avg_cadence: float | None = Field(default=None, ge=0.0)
+    hr_recovery_bpm: int | None = Field(default=None, ge=0)
     hr_zone_sec: list[int] = Field(
         default_factory=list,
         description="5-zone HR duration in seconds [Z1, Z2, Z3, Z4, Z5]",
@@ -449,6 +465,7 @@ class AnomalyAlert(BaseModel):
         "HIIT_LOW_INTENSITY_MISMATCH",
         "WORKOUT_EXCESSIVE_IDLE_TIME",
         "RHR_DAILY_OUTLIER_SPIKE",
+        "SLEEP_DATA_INCOMPLETE_GLITCH",
         "OVERLAPPING_DUPLICATE_WORKOUT",
     ]
     category: Literal["activity", "biometric"]
@@ -457,6 +474,19 @@ class AnomalyAlert(BaseModel):
     timestamp_label: str
     title: str
     detail_vi: str
+
+
+class DataCoverageSummary(BaseModel):
+    """Audit summary of full warehouse history synced and attached to the Drive JSON snapshot."""
+
+    total_wellness_days: int = 0
+    total_activities: int = 0
+    total_swim_sessions: int = 0
+    history_start_date: date | None = None
+    history_end_date: date | None = None
+    watch_devices: list[str] = Field(default_factory=list)
+    available_wellness_fields: list[str] = Field(default_factory=list)
+    unavailable_wellness_fields: list[str] = Field(default_factory=list)
 
 
 class WeeklySnapshot(BaseModel):
@@ -519,3 +549,6 @@ class WeeklySnapshot(BaseModel):
     swim_sessions_7d: list[CleanedSwimSession] = Field(default_factory=list)
     anomaly_flags: list[str] = Field(default_factory=list)
     anomaly_alerts: list[AnomalyAlert] = Field(default_factory=list)
+    data_coverage: DataCoverageSummary = Field(default_factory=DataCoverageSummary)
+    wellness_history_full: list[Wellness] = Field(default_factory=list)
+    activities_history_full: list[ActivityRecord] = Field(default_factory=list)

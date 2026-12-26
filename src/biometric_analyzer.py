@@ -34,6 +34,7 @@ from src.models import (
     WORKOUT_IDLE_RATIO_THRESHOLD,
     compute_z1_share_pct,
     format_pace_mmss,
+    is_incomplete_sleep_fragment,
     is_low_intensity_hiit_mismatch,
 )
 
@@ -89,15 +90,36 @@ class BiometricAnalyzer:
         extractor: Callable[[Wellness], float | int | None],
         polarity: Literal["higher_better", "lower_better", "neutral"],
         robust_baseline: bool = False,
+        exclude_single_day_outlier_delta: float | None = None,
     ) -> MetricComparison:
         vals_7d = [float(v) for r in records_curr_7d if (v := extractor(r)) is not None]
         vals_prev_7d = [float(v) for r in records_prev_7d if (v := extractor(r)) is not None]
         vals_30d = [float(v) for r in records_30d if (v := extractor(r)) is not None]
         baseline_pool = _winsorize_iqr(vals_30d) if robust_baseline else vals_30d
 
+        avg_30d = round(statistics.mean(baseline_pool), 2) if baseline_pool else None
+
+        if (
+            exclude_single_day_outlier_delta is not None
+            and avg_30d is not None
+            and len(vals_7d) >= 5
+        ):
+            outliers = [
+                v for v in vals_7d if (v - avg_30d) > exclude_single_day_outlier_delta
+            ]
+            if len(outliers) == 1:
+                spike_val = outliers[0]
+                removed = False
+                cleaned_7d: list[float] = []
+                for v in vals_7d:
+                    if not removed and v == spike_val:
+                        removed = True
+                        continue
+                    cleaned_7d.append(v)
+                vals_7d = cleaned_7d
+
         avg_7d = round(statistics.mean(vals_7d), 2) if vals_7d else None
         avg_prev_7d = round(statistics.mean(vals_prev_7d), 2) if vals_prev_7d else None
-        avg_30d = round(statistics.mean(baseline_pool), 2) if baseline_pool else None
 
         std_30d: float | None = None
         if len(baseline_pool) >= 2:
@@ -279,10 +301,8 @@ class BiometricAnalyzer:
 
         rhr_comp = baselines.get("rhr_bpm")
         rhr_30d = rhr_comp.avg_30d if rhr_comp is not None else None
-        if rhr_30d is not None:
-            for w in sorted(wellness_7d, key=lambda x: x.date):
-                if w.rhr_bpm is None:
-                    continue
+        for w in sorted(wellness_7d, key=lambda x: x.date):
+            if rhr_30d is not None and w.rhr_bpm is not None:
                 delta = round(w.rhr_bpm - rhr_30d, 1)
                 if delta > RHR_DAILY_OUTLIER_DELTA_BPM:
                     if "RHR_DAILY_OUTLIER_SPIKE" not in flags:
@@ -303,6 +323,26 @@ class BiometricAnalyzer:
                             ),
                         )
                     )
+            if is_incomplete_sleep_fragment(w) and w.sleep_total_min is not None:
+                if "SLEEP_DATA_INCOMPLETE_GLITCH" not in flags:
+                    flags.append("SLEEP_DATA_INCOMPLETE_GLITCH")
+                sleep_h = w.sleep_hours if w.sleep_hours is not None else round(w.sleep_total_min / 60.0, 2)
+                alerts.append(
+                    AnomalyAlert(
+                        code="SLEEP_DATA_INCOMPLETE_GLITCH",
+                        category="biometric",
+                        severity="outlier",
+                        reference_id=w.date.isoformat(),
+                        timestamp_label=w.date.isoformat(),
+                        title=f"Dữ liệu ngủ không đầy đủ ({w.sleep_total_min:.0f}p / {sleep_h:.2f}h)",
+                        detail_vi=(
+                            f"Ngày `{w.date.isoformat()}` chỉ ghi nhận `{w.sleep_total_min:.0f}p` "
+                            f"(`{sleep_h:.2f}h`) và không có `sleepScore` — nghi đoạn ngủ trưa hoặc "
+                            "tháo đồng hồ giữa đêm; đã tự động loại khỏi trung bình ngủ đêm 7d/30d để "
+                            "tránh làm lệch điểm sẵn sàng."
+                        ),
+                    )
+                )
 
         sorted_acts = sorted(activities_7d, key=lambda a: a.start_date_local)
         for idx, act in enumerate(sorted_acts):
@@ -1102,7 +1142,7 @@ class BiometricAnalyzer:
                 "sleep_total_min",
                 "Tổng thời lượng ngủ",
                 "phút",
-                lambda r: r.sleep_total_min,
+                lambda r: None if is_incomplete_sleep_fragment(r) else r.sleep_total_min,
                 "higher_better",
             ),
             (
@@ -1162,7 +1202,10 @@ class BiometricAnalyzer:
                 records_30d=wellness_30d,
                 extractor=extractor,
                 polarity=polarity,
-                robust_baseline=key in {"rhr_bpm", "hrv_ms", "spo2_pct"},
+                robust_baseline=key in {"rhr_bpm", "sleep_total_min", "hrv_ms", "spo2_pct"},
+                exclude_single_day_outlier_delta=(
+                    RHR_DAILY_OUTLIER_DELTA_BPM if key == "rhr_bpm" else None
+                ),
             )
             if comp.days_30d > 0:
                 baselines[key] = comp

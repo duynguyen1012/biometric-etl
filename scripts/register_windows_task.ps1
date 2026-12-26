@@ -1,6 +1,7 @@
 param(
     [string]$TaskName = "BiometricETL-DailySync",
-    [string]$DailyTime = "07:30"
+    [string]$DailyTime = "07:30",
+    [string]$EveningTime = "21:30"
 )
 
 $ErrorActionPreference = "Stop"
@@ -14,6 +15,7 @@ $Action = New-ScheduledTaskAction `
     -WorkingDirectory $RepoRoot
 
 $DailyTrigger = New-ScheduledTaskTrigger -Daily -At $DailyTime
+$EveningTrigger = New-ScheduledTaskTrigger -Daily -At $EveningTime
 $LogonTrigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
 $LogonTrigger.Delay = "PT30S"
 
@@ -30,12 +32,12 @@ $Settings = New-ScheduledTaskSettingsSet `
 Register-ScheduledTask `
     -TaskName $TaskName `
     -Action $Action `
-    -Trigger @($DailyTrigger, $LogonTrigger) `
+    -Trigger @($DailyTrigger, $EveningTrigger, $LogonTrigger) `
     -Settings $Settings `
-    -Description "Syncs Biometric & Multi-Sport ETL (Intervals.icu -> SQLite -> Google Drive) daily at 07:30 and on first logon of the day." `
+    -Description "Syncs Biometric & Multi-Sport ETL (Intervals.icu -> SQLite -> Google Drive) daily at $DailyTime, $EveningTime, and on logon (4h cooldown)." `
     -Force | Out-Null
 
 $Registered = Get-ScheduledTask -TaskName $TaskName
 $Info = Get-ScheduledTaskInfo -TaskName $TaskName
-Write-Output ("Registered Task '{0}' | State={1} | Hidden={2} | RestartCount={3} | StartWhenAvailable={4} | NextRunTime={5}" -f `
-    $Registered.TaskName, $Registered.State, $Registered.Settings.Hidden, $Registered.Settings.RestartCount, $Registered.Settings.StartWhenAvailable, $Info.NextRunTime)
+Write-Output ("Registered Task '{0}' | State={1} | Triggers={2} | Hidden={3} | RestartCount={4} | StartWhenAvailable={5} | NextRunTime={6}" -f `
+    $Registered.TaskName, $Registered.State, $Registered.Triggers.Count, $Registered.Settings.Hidden, $Registered.Settings.RestartCount, $Registered.Settings.StartWhenAvailable, $Info.NextRunTime)
