@@ -11,8 +11,8 @@
 | Dimension | Specification |
 | :--- | :--- |
 | **Problem Statement** | Consumer wearables isolate daily recovery metrics (`Resting HR`, `Sleep`, `Steps`) and multi-sport workouts (`Strength`, `Badminton`, `Run`, `Ride`, `HIIT`, `Swim`) inside mobile silos, suffer from raw sensor noise, and cannot be queried deterministically by AI assistants. |
-| **Target Personas** | **1. Everyday Multi-Sport Athlete:** Needs an objective daily readiness score (`0–100`) and workload balance (`WoW` / `MoM`) across diverse sports.<br/>**2. AI Coaching Agent (`Claude` / `Cursor` / `Antigravity`):** Requires structured, schema-validated tools and staleness metadata via `FastMCP`.<br/>**3. Automated Weekly Briefing Consumer (`Gemini Spark`):** Reads canonical Markdown/JSON snapshots from Google Drive every Monday morning (`08:15 UTC+7`). |
-| **Success Metrics (KPIs)** | • `100%` idempotent multi-run ingestion (zero duplicate workouts or laps).<br/>• `≥ 90%` automated test coverage enforced on every CI push (`91%` across 29 Pytest cases).<br/>• `0` unhandled crashes on single-day wearable sensor spikes or corrupted `.FIT` archives.<br/>• `0` personal PII/secret leaks across public repository history and CI artifacts. |
+| **Target Personas** | **1. Everyday Multi-Sport Athlete:** Needs an objective daily readiness score (`0–100`) and workload balance (`WoW` / `MoM`) across diverse sports.<br/>**2. AI Coaching Agent (`Claude` / `Cursor` / `Antigravity`):** Requires structured, schema-validated tools and staleness metadata via `FastMCP`.<br/>**3. Automated Weekly Briefing Consumer (`Gemini Spark`):** Reads canonical Markdown/JSON snapshots from Google Drive (`02:23 UTC+7` Monday GitHub backup cron + `07:30`/`21:30` daily local sync). |
+| **Success Metrics (KPIs)** | • `100%` idempotent multi-run ingestion (zero duplicate workouts or laps).<br/>• `≥ 90%` automated test coverage enforced on every CI push (`92%` across 32 Pytest cases).<br/>• `0` unhandled crashes on single-day wearable sensor spikes or corrupted `.FIT` archives.<br/>• `0` personal PII/secret leaks across public repository history and CI artifacts. |
 
 ---
 
@@ -25,8 +25,8 @@
 | `FR-01` | **Multi-Sport & Wellness Ingestion** | Fetch daily wellness and universal activity records over configurable date windows from `Intervals.icu REST API v1`, normalizing all timestamps to `Asia/Ho_Chi_Minh`. |
 | `FR-02` | **Conditional `.FIT` Swim Denoising** | Parse ANT+ `length` / `lap` frames when pool swims exist; merge mid-pool accelerometer split pairs (`MID_POOL_SPLIT_PAIR`) and hide all swim UI/report modules when `0` swims occur. |
 | `FR-03` | **Idempotent Warehouse Persistence** | Upsert daily wellness, multi-sport workouts, and cleaned swim laps into SQLite without duplicating records across repeated syncs; propagate updated metadata to cached swims. |
-| `FR-04` | **Multi-Horizon KPI & Readiness Engine** | Compute `Readiness Score (0–100)`, `30d Rolling Z-Scores`, `WoW` deltas, adaptive `MoM` windows (Calendar Month on First Monday vs. Rolling 30d), `5-Zone HR Polarization`, `Foster Monotony/Strain`, and personal next-day `RHR` lag. |
-| `FR-05` | **Headless Google Drive Export** | Atomically generate Markdown/JSON snapshots and overwrite fixed files in Google Drive (`files.update`) to bypass GCP Service Account 0-byte creation quotas. |
+| `FR-04` | **Multi-Horizon KPI, Noise Filter & Readiness Engine** | Compute `Readiness Score (0–100)`, IQR-winsorized `30d Rolling Z-Scores`, `WoW` deltas, adaptive `MoM` windows (Calendar Month on First Monday vs. Rolling 30d), `5-Zone HR Polarization`, `Foster Monotony/Strain`, personal next-day `RHR` lag, plus Anomaly Guard (`SLEEP_DATA_INCOMPLETE_GLITCH`, single-day `RHR_DAILY_OUTLIER_SPIKE` isolation, `HIIT_LOW_INTENSITY_MISMATCH`, `WORKOUT_EXCESSIVE_IDLE_TIME`, `OVERLAPPING_DUPLICATE_WORKOUT`). |
+| `FR-05` | **Headless Google Drive Full-History Export** | Atomically generate Markdown/JSON snapshots embedding full SQLite history (`data_coverage`, `wellness_history_full`, `activities_history_full`), overwrite fixed files in Google Drive (`files.update`) to bypass GCP Service Account 0-byte creation quotas, and verify post-upload `md5Checksum` equality. |
 | `FR-06` | **Conversational MCP Server** | Expose 5 Tools, 2 Resources, and 2 Prompts over `stdio` and `streamable-http` / `sse` with staleness flags (`sync_recommended`) and optional timing-safe Bearer authentication. |
 | `FR-07` | **Interactive KPI Dashboard & Static Demo** | Serve live analytics via `FastAPI + Chart.js` (`WoW`/`MoM` toggle, sport filter chips, live refresh) and export a zero-backend anonymized HTML demo (`--export-demo-dashboard`). |
 
@@ -69,12 +69,19 @@ erDiagram
         TEXT type "Workout, Badminton, Run, Ride, Swim..."
         TEXT name "Session title"
         REAL moving_time_sec ">= 0.0 sec"
+        REAL elapsed_time_sec "Optional total elapsed sec"
         REAL distance_m "Reconciled true distance"
         REAL calories "Active kcal"
         REAL avg_hr "25.0 .. 240.0 bpm"
         REAL max_hr "25.0 .. 250.0 bpm"
         REAL icu_training_load "HRSS / Training Load"
         REAL trimp "Impulse score"
+        TEXT source "Upstream source (e.g. HUAWEI)"
+        TEXT device_name "Watch model (e.g. HUAWEI NIKI)"
+        REAL average_speed_mps "Optional speed (m/s)"
+        REAL elevation_gain_m "Optional gain (m)"
+        REAL avg_cadence "Optional cadence"
+        INTEGER hr_recovery_bpm "Optional 1-min HRR (bpm)"
         TEXT hr_zones_json "Canonical 5-zone array [Z1..Z5]"
         TEXT updated_at "UTC ISO timestamp"
     }
@@ -130,9 +137,9 @@ sequenceDiagram
         ICU-->>MCP: JSON payloads (+ binary .FIT for uncached swims)
         MCP->>MCP: Sanitize sensor bounds, normalize VN TZ & denoise .FIT
         MCP->>DB: Atomic UPSERT + sync swim metadata + WAL checkpoint(TRUNCATE)
-        opt Scheduled Monday 08:15 UTC+7 or sync_gdrive=True
-            MCP->>GD: files.list() -> files.update() (with 429/5xx retry)
-            GD-->>MCP: Updated Markdown & JSON file IDs
+        opt Scheduled Monday 02:23 UTC+7 / Daily 07:30 & 21:30 or sync_gdrive=True
+            MCP->>GD: files.list() -> files.update() (with 429/5xx retry + MD5 verify)
+            GD-->>MCP: Updated Markdown & full-history JSON (md5Checksum verified)
         end
     end
     MCP-->>User: Grounded Readiness (0–100), WoW/MoM KPIs & Coaching Plan
@@ -147,7 +154,8 @@ To prevent a single corrupted smartwatch sync from aborting a 70-day batch, `Int
 | Field / Signal | Valid Domain Bound | Anomaly Handling Behavior |
 | :--- | :---: | :--- |
 | `restingHR` (`rhr_bpm`) | `25.0 – 220.0 bpm` | Values `≤ 0` or `< 25` (wrist-off optical drop) sanitized to `None`; other fields on same day preserved. |
-| `sleep_total_min` / stages | `0.0 – 1440.0 min` | Caps at physical 24h ceiling; malformed durations discarded safely. |
+| `sleep_total_min` / stages | `0.0 – 1440.0 min` | Caps at physical 24h ceiling; fragments `< 150 min` with no `sleepScore` flagged `SLEEP_DATA_INCOMPLETE_GLITCH` and excluded from night-sleep averages. |
+| Single-day `rhr_bpm` spike | `> +8.0 bpm` vs 30d IQR baseline | Flagged `RHR_DAILY_OUTLIER_SPIKE`; isolated from `avg_7d` **only** when exactly 1 day spikes (2+ elevated days preserved to detect real illness/fever). |
 | `hrv_ms` (`rMSSD`) | `0.1 – 300.0 ms` | Optical spikes `> 300 ms` nulled without failing the daily record. |
 | `spo2_pct` | `50.0 – 100.0 %` | Readings `< 50%` or `> 100%` discarded as sensor noise. |
 | `vo2max` / `weight_kg` | `10–100` / `20–250 kg` | Out-of-bounds manual typos nulled safely. |
@@ -169,6 +177,7 @@ Every core requirement and production failure mode is verified automatically on 
 | `FR-02`, `FR-07` — Zero-swim conditional hiding across Markdown reports & Web Dashboard | Functional / UI | `test_biometric_analyzer.py::test_zero_swim_sessions_completely_hides_swim_sections_and_prompts`<br/>`test_mcp_and_dashboard.py::test_dashboard_zero_swims_hides_optional_swim_panel` |
 | `FR-03`, `NFR-02`, `NFR-04` — Idempotent `UPSERT`, legacy DB auto-migration, `WAL` truncation & corrupt DB self-healing | Persistence / Chaos | `test_biometric_analyzer.py::test_sqlite_activities_all_upsert_idempotency_and_drive_overwrite`<br/>`test_biometric_analyzer.py::test_hr_zones_foster_monotony_recovery_lag_and_auto_migration`<br/>`test_biometric_analyzer.py::test_sqlite_corruption_self_healing_and_swim_metadata_sync`<br/>`test_mcp_and_dashboard.py::test_sqlite_wal_safe_checkpoint_truncates_journal` |
 | `FR-04` — Readiness (`OPTIMAL` / `STRAINED` / `RED_FLAG` / `INSUFFICIENT_DATA`), First-Monday `MoM` & `WoW` deltas | Domain Logic | `test_biometric_analyzer.py::test_first_monday_detection_and_calendar_vs_rolling_mom`<br/>`test_biometric_analyzer.py::test_multisport_wow_mom_and_markdown_modes`<br/>`test_biometric_analyzer.py::test_recovery_status_red_flag_and_strained` |
-| `FR-05`, `NFR-01` — Google Drive `503`/`TimeoutError` backoff retry & Markdown pipe/newline escaping | Integration | `test_biometric_analyzer.py::test_drive_exporter_transient_retry_and_markdown_pipe_escaping` |
+| `FR-04` — Anomaly Guard, IQR 30d baseline, sleep-glitch & single-day RHR isolation, duplicate workout overlap, enriched telemetry | Data Quality / Accuracy | `test_biometric_analyzer.py::test_sport_classification_and_anomaly_guard_rules`<br/>`test_biometric_analyzer.py::test_iqr_outlier_resistant_30d_baseline_and_overlapping_workouts`<br/>`test_biometric_analyzer.py::test_incomplete_sleep_glitch_single_rhr_guard_enriched_telemetry_and_drive_md5` |
+| `FR-05`, `NFR-01` — Google Drive `503`/`TimeoutError` backoff retry, full-history JSON export, MD5 checksum verification & Markdown pipe escaping | Integration | `test_biometric_analyzer.py::test_drive_exporter_transient_retry_and_markdown_pipe_escaping`<br/>`test_biometric_analyzer.py::test_incomplete_sleep_glitch_single_rhr_guard_enriched_telemetry_and_drive_md5` |
 | `FR-06`, `NFR-03` — FastMCP 5 Tools, 2 Resources, 2 Prompts, Bearer `401` Auth, `stdio` JSON-RPC purity & error isolation | API / Protocol | `test_mcp_and_dashboard.py::test_mcp_server_five_tools_on_mock_data`<br/>`test_mcp_and_dashboard.py::test_mcp_resources_and_prompts_three_pillars`<br/>`test_mcp_and_dashboard.py::test_mcp_http_bearer_auth_middleware`<br/>`test_mcp_and_dashboard.py::test_mcp_stdio_subprocess_jsonrpc_from_external_cwd`<br/>`test_mcp_and_dashboard.py::test_mcp_freshness_metadata_and_sync_fault_isolation` |
 | `FR-07`, `NFR-03` — FastAPI OpenAPI endpoints, XSS `escapeHtml` & `data-filter` chip safety | API / Security | `test_mcp_and_dashboard.py::test_fastapi_dashboard_endpoints_and_static_demo_export`<br/>`test_mcp_and_dashboard.py::test_dashboard_html_xss_and_filter_attribute_safety` |

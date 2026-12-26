@@ -27,7 +27,7 @@ from src.biometric_analyzer import BiometricAnalyzer, current_date_vn
 from src.config import DEFAULT_ENV_FILE, Settings, get_settings
 from src.drive_exporter import render_markdown_report
 from src.intervals_client import IntervalsAPIError
-from src.main import run_pipeline
+from src.main import _build_data_coverage, run_pipeline
 from src.models import WeeklySnapshot
 from src.storage import BiometricStorage
 
@@ -143,6 +143,16 @@ def create_mcp_server(settings: Settings | None = None) -> FastMCP:
             if w.date >= recent_cutoff
         ]
 
+        all_wellness = storage.get_all_wellness(max_date=anchor_date)
+        all_activities = storage.get_all_activities(max_date=anchor_date)
+        all_swims = storage.get_swim_sessions_range(date(2000, 1, 1), anchor_date)
+        data_coverage = _build_data_coverage(
+            all_wellness=all_wellness,
+            all_activities=all_activities,
+            all_swims=all_swims,
+            unavailable_metrics=snapshot.unavailable_metrics,
+        )
+
         result: dict[str, Any] = {
             "synced_at": snapshot.generated_at.strftime("%Y-%m-%d %H:%M %z"),
             "as_of_date": snapshot.as_of_date.isoformat(),
@@ -158,6 +168,7 @@ def create_mcp_server(settings: Settings | None = None) -> FastMCP:
             "status_flags": snapshot.status_flags,
             "anomaly_flags": snapshot.anomaly_flags,
             "anomaly_alerts": [a.model_dump(mode="json") for a in snapshot.anomaly_alerts],
+            "data_coverage": data_coverage.model_dump(mode="json"),
             "summary_vi": snapshot.status_summary_vi,
             "training_load": snapshot.training_load.model_dump(mode="json"),
             "hr_zones_7d": snapshot.hr_zones_7d.model_dump(mode="json"),
@@ -277,6 +288,12 @@ def create_mcp_server(settings: Settings | None = None) -> FastMCP:
                     "avg_hr": rec.avg_hr,
                     "max_hr": rec.max_hr,
                     "icu_training_load": rec.icu_training_load,
+                    "source": rec.source,
+                    "device_name": rec.device_name,
+                    "average_speed_mps": rec.average_speed_mps,
+                    "elevation_gain_m": rec.elevation_gain_m,
+                    "avg_cadence": rec.avg_cadence,
+                    "hr_recovery_bpm": rec.hr_recovery_bpm,
                 }
             )
         return items

@@ -9,9 +9,9 @@ on:
   workflow_dispatch:
     inputs:
       days:
-        description: 'Số ngày kéo dữ liệu từ Intervals.icu (mặc định 70 để đủ so sánh 2 tháng MoM)'
+        description: 'Số ngày kéo dữ liệu từ Intervals.icu (mặc định 90 để phủ 3 tháng & đồng bộ đầy đủ lịch sử)'
         required: false
-        default: '70'
+        default: '90'
         type: string
       include_monthly:
         description: 'Ép xuất đầy đủ báo cáo toàn tháng (MoM)'
@@ -76,7 +76,7 @@ jobs:
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
           INPUT_INCLUDE_MONTHLY: ${{ inputs.include_monthly }}
         run: |
-          DAYS_ARG="${INPUT_DAYS:-70}"
+          DAYS_ARG="${INPUT_DAYS:-90}"
           if ! [[ "$DAYS_ARG" =~ ^[0-9]+$ ]] || [ "$DAYS_ARG" -lt 1 ]; then
             echo "::error::Invalid days input: '$DAYS_ARG' (expected integer >= 1)"
             exit 1
@@ -98,7 +98,7 @@ jobs:
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
           EVENT_NAME: ${{ github.event_name }}
         run: |
-          DAYS_USED="${INPUT_DAYS:-70}"
+          DAYS_USED="${INPUT_DAYS:-90}"
           GDRIVE_MODE="Synced (files.update)"
           if [ "$INPUT_DRY_RUN" = "true" ]; then
             GDRIVE_MODE="Skipped (--dry-run)"

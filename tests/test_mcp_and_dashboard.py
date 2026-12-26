@@ -96,8 +96,10 @@ def test_mcp_server_five_tools_on_mock_data(tmp_path: Path) -> None:
             }
             assert 0 <= r1["readiness_score"] <= 100
             assert "synced_at" in r1
-            assert isinstance(r1["anomaly_flags"], list)
+            assert "anomaly_flags" in r1 and isinstance(r1["anomaly_flags"], list)
             assert isinstance(r1["anomaly_alerts"], list)
+            assert "data_coverage" in r1
+            assert r1["data_coverage"]["total_wellness_days"] >= 65
             assert "monthly_comparison" in r1
             assert "rhr_bpm" in r1["biometric_wow_and_30d"]
 
@@ -125,6 +127,8 @@ def test_mcp_server_five_tools_on_mock_data(tmp_path: Path) -> None:
             assert all(item["type"] == "Badminton" for item in r_badminton)
             assert "icu_training_load" in r_badminton[0]
             assert "duration_min" in r_badminton[0]
+            assert "device_name" in r_badminton[0]
+            assert "hr_recovery_bpm" in r_badminton[0]
 
             # Tool 4: Auxiliary cleaned swim audit
             r3 = _unwrap_mcp_result(
