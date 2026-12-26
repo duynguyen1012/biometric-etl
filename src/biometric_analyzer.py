@@ -1187,6 +1187,13 @@ class BiometricAnalyzer:
                 "higher_better",
             ),
             ("spo2_pct", "SpO2 trung bình", "%", lambda r: r.spo2_pct, "higher_better"),
+            (
+                "stress_score",
+                "Mức căng thẳng (Stress)",
+                "điểm",
+                lambda r: r.stress_score,
+                "lower_better",
+            ),
         ]
 
         baselines: dict[str, MetricComparison] = {}
@@ -1209,7 +1216,7 @@ class BiometricAnalyzer:
             )
             if comp.days_30d > 0:
                 baselines[key] = comp
-            elif key in {"hrv_ms", "sleep_n3_min", "sleep_rem_min", "spo2_pct"}:
+            elif key in {"hrv_ms", "sleep_n3_min", "sleep_rem_min", "spo2_pct", "stress_score"}:
                 unavailable_metrics.append(label)
 
             m_comp = self._compare_monthly_metric(

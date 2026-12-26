@@ -93,6 +93,8 @@ python -m src.main --mock --dry-run --days 70
 BIOMETRIC_MOCK_MODE=true SQLITE_DB_PATH=data/mock_biometric_history.db uvicorn src.dashboard:app --port 8000
 ```
 
+> **Bổ sung dữ liệu sâu từ Huawei Health (`HRV`, `SpO2`, `Deep/REM/Light sleep`, `Stress`):** Chạy `python -m src.main --import-huawei-zip <file.zip>` hoặc thả gói xuất *Huawei Health Privacy Export `.zip`* vào thư mục `data/huawei_inbox/` — hệ thống tự động nạp, hợp nhất `COALESCE` an toàn (không bị mất khi sync Intervals.icu hằng ngày) và đồng bộ lên Google Drive.
+
 ---
 
 ## Giấy Phép

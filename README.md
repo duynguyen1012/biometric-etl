@@ -147,7 +147,7 @@ python -m src.main --mock --dry-run --days 70
 BIOMETRIC_MOCK_MODE=true SQLITE_DB_PATH=data/mock_biometric_history.db uvicorn src.dashboard:app --port 8000
 ```
 
-> **Connecting a Real Smartwatch Account:** Copy `.env.example` to `.env` (gitignored) and fill in `INTERVALS_ATHLETE_ID` and `INTERVALS_API_KEY`. Additional schema notes are available in [`docs/SYSTEM_SPEC_AND_QA_STRATEGY.md`](./docs/SYSTEM_SPEC_AND_QA_STRATEGY.md).
+> **Connecting a Real Smartwatch Account:** Copy `.env.example` to `.env` (gitignored) and fill in `INTERVALS_ATHLETE_ID` and `INTERVALS_API_KEY`. To also backfill deep Huawei metrics not exposed via Intervals.icu (`HRV`, `SpO2`, `Deep/REM/Light sleep`, `Stress`), pass `--import-huawei-zip <export.zip>` or drop a Huawei Privacy Export `.zip` into `data/huawei_inbox/` — `COALESCE` merging preserves deep metrics across subsequent daily API syncs. Additional schema notes are available in [`docs/SYSTEM_SPEC_AND_QA_STRATEGY.md`](./docs/SYSTEM_SPEC_AND_QA_STRATEGY.md).
 
 ---
 

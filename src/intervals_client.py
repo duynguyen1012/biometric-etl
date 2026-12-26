@@ -357,6 +357,12 @@ class IntervalsClient:
                 high=100.0,
                 field_name="spo2",
             )
+            stress_score = self._bounded_float(
+                item.get("stressScore") or item.get("huaweiStress"),
+                low=0.1,
+                high=100.0,
+                field_name="stressScore",
+            )
 
             raw_sleep_tot = self._extract_minutes(
                 item,
@@ -397,6 +403,7 @@ class IntervalsClient:
                     sleep_score,
                     hrv_ms,
                     spo2_pct,
+                    stress_score,
                     steps,
                     ctl,
                     atl,
@@ -422,6 +429,7 @@ class IntervalsClient:
                     sleep_rem_min=sleep_rem_min,
                     sleep_light_min=sleep_light_min,
                     spo2_pct=spo2_pct,
+                    stress_score=stress_score,
                 )
             )
 

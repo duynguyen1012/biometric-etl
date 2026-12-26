@@ -19,6 +19,7 @@ from dotenv import load_dotenv
 from src.biometric_analyzer import BiometricAnalyzer, current_date_vn
 from src.config import DEFAULT_ENV_FILE, Settings, get_settings
 from src.drive_exporter import GoogleDriveExporter, export_snapshot_locally
+from src.huawei_importer import import_huawei_export, process_huawei_inbox
 from src.intervals_client import IntervalsClient
 from src.models import (
     ActivityRecord,
@@ -401,6 +402,7 @@ def _build_data_coverage(
         "sleep_rem_min",
         "sleep_light_min",
         "spo2_pct",
+        "stress_score",
     )
     available_fields = [
         fname
@@ -427,6 +429,7 @@ def run_pipeline(
     mock: bool = False,
     include_monthly: bool = False,
     force_refresh_swim: bool = False,
+    import_huawei_zip: Path | None = None,
     as_of_date: date | None = None,
     db_path_override: Path | None = None,
     export_dir_override: Path | None = None,
@@ -522,6 +525,43 @@ def run_pipeline(
     storage.upsert_swim_sessions(cleaned_swims)
     if not mock:
         storage.sync_cached_swim_metadata(fetched_activities)
+
+    # --- 2B. OPTIONAL HUAWEI PRIVACY EXPORT MERGE (EXPLICIT ZIP + AUTO-INBOX) ---
+    if import_huawei_zip is not None:
+        hw_records, hw_stats = import_huawei_export(import_huawei_zip)
+        if hw_records:
+            storage.upsert_wellness(hw_records)
+        logger.info(
+            "Merged explicit Huawei export '%s': %d days, metrics=%s",
+            import_huawei_zip.name,
+            hw_stats.days_imported,
+            hw_stats.metrics_found,
+        )
+
+    if not mock:
+        inbox_dir = settings.huawei_inbox_dir
+        inbox_dir.mkdir(parents=True, exist_ok=True)
+        guide_path = inbox_dir / "HUONG_DAN.txt"
+        if not guide_path.exists():
+            guide_path.write_text(
+                "HUONG DAN NHAP DU LIEU SAU TU HUAWEI HEALTH (HRV, SpO2, Deep/REM/Light Sleep, Stress)\n"
+                "=================================================================================\n"
+                "1. Tren dien thoai, mo app Huawei Health -> Account Center -> Privacy Center -> Request your data.\n"
+                "2. Chon muc Health Data -> cho Huawei gui email -> tai file .zip ve may tinh.\n"
+                "3. Copy file .zip thang vao thu muc nay (khong can giai nen).\n"
+                "4. Lan dong bo tu dong tiep theo (07:30 / 21:30 / AtLogOn) se tu dong nap vao SQLite,\n"
+                "   hop nhat COALESCE an toan, day len Google Drive va chuyen file .zip vao thu muc processed/.\n"
+                "Hoac chay thu cong: python -m src.main --import-huawei-zip <duong-dan-file.zip>\n",
+                encoding="utf-8",
+            )
+        proc_files, proc_days = process_huawei_inbox(inbox_dir, storage)
+        if proc_files > 0:
+            logger.info(
+                "Huawei auto-inbox merged %d archive(s) (%d wellness day records).",
+                proc_files,
+                proc_days,
+            )
+
     storage.checkpoint_wal()
 
     # --- 3. ANALYZE WoW, MoM & 30D BASELINES FROM SQLITE HISTORY ---
@@ -635,6 +675,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Re-download and re-parse binary .FIT files even for swim sessions already cached in SQLite.",
     )
     parser.add_argument(
+        "--import-huawei-zip",
+        type=Path,
+        default=None,
+        metavar="PATH",
+        help="Đường dẫn tới file Huawei Health Privacy Export (.zip hoặc thư mục đã giải nén) để hợp nhất HRV/SpO2/Deep/REM/Stress.",
+    )
+    parser.add_argument(
         "--as-of-date",
         type=str,
         default=None,
@@ -733,6 +780,7 @@ def main(argv: list[str] | None = None) -> int:
         mock=args.mock,
         include_monthly=args.include_monthly,
         force_refresh_swim=args.force_refresh_swim,
+        import_huawei_zip=args.import_huawei_zip,
         as_of_date=parsed_date,
         db_path_override=args.db_path,
         export_dir_override=args.export_dir,

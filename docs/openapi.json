@@ -3,7 +3,7 @@
   "info": {
     "title": "Biometric & Multi-Sport Analytics API",
     "description": "REST API powering physiological readiness (`0-100`), 30-day Z-score baselines, Banister `CTL/ATL/TSB/ACWR` curves, 5-zone HR polarization, and multi-sport `WoW`/`MoM` KPIs.",
-    "version": "3.4.0"
+    "version": "3.5.0"
   },
   "paths": {
     "/api/health": {
@@ -2266,6 +2266,20 @@
               }
             ],
             "title": "Spo2 Pct"
+          },
+          "stress_score": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 100.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stress Score",
+            "description": "Huawei TruRelax daily stress score (0-100)"
           }
         },
         "type": "object",

@@ -168,6 +168,12 @@ class Wellness(BaseModel):
     sleep_rem_min: float | None = Field(default=None, ge=0.0, le=1440.0)
     sleep_light_min: float | None = Field(default=None, ge=0.0, le=1440.0)
     spo2_pct: float | None = Field(default=None, ge=50.0, le=100.0)
+    stress_score: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=100.0,
+        description="Huawei TruRelax daily stress score (0-100)",
+    )
 
     @property
     def sleep_hours(self) -> float | None:

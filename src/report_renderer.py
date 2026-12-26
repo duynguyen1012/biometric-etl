@@ -325,6 +325,11 @@ def render_markdown_report(snapshot: WeeklySnapshot) -> str:
         lines.append("")
         has_hrv = any(w.hrv_ms is not None for w in snapshot.wellness_7d)
         has_spo2 = any(w.spo2_pct is not None for w in snapshot.wellness_7d)
+        has_stress = any(w.stress_score is not None for w in snapshot.wellness_7d)
+        has_n3_rem = any(
+            w.sleep_n3_min is not None or w.sleep_rem_min is not None
+            for w in snapshot.wellness_7d
+        )
         headers = [
             "Ngày",
             "RHR (bpm)",
@@ -336,8 +341,12 @@ def render_markdown_report(snapshot: WeeklySnapshot) -> str:
         ]
         if has_hrv:
             headers.insert(1, "HRV (ms)")
+        if has_n3_rem:
+            headers.insert(headers.index("Sleep Score"), "N3 / REM (p)")
         if has_spo2:
             headers.append("SpO2 (%)")
+        if has_stress:
+            headers.append("Stress")
 
         lines.append("| " + " | ".join(headers) + " |")
         lines.append("| " + " | ".join(":---:" for _ in headers) + " |")
@@ -364,8 +373,14 @@ def render_markdown_report(snapshot: WeeklySnapshot) -> str:
             ]
             if has_hrv:
                 cells.insert(1, _fmt_num(w.hrv_ms, 1))
+            if has_n3_rem:
+                n3_s = _fmt_num(w.sleep_n3_min, 0)
+                rem_s = _fmt_num(w.sleep_rem_min, 0)
+                cells.insert(headers.index("N3 / REM (p)"), f"{n3_s} / {rem_s}")
             if has_spo2:
                 cells.append(_fmt_num(w.spo2_pct, 1))
+            if has_stress:
+                cells.append(_fmt_num(w.stress_score, 0))
             lines.append("| " + " | ".join(cells) + " |")
         lines.append("")
 

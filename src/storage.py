@@ -131,6 +131,7 @@ class BiometricStorage:
                     sleep_rem_min REAL,
                     sleep_light_min REAL,
                     spo2_pct REAL,
+                    stress_score REAL,
                     updated_at TEXT NOT NULL
                 );
 
@@ -226,6 +227,7 @@ class BiometricStorage:
                     "ctl": "REAL",
                     "atl": "REAL",
                     "ramp_rate": "REAL",
+                    "stress_score": "REAL",
                 },
             )
             self._ensure_columns(
@@ -284,6 +286,7 @@ class BiometricStorage:
                 rec.sleep_rem_min,
                 rec.sleep_light_min,
                 rec.spo2_pct,
+                rec.stress_score,
                 now_iso,
             )
             for rec in records
@@ -295,25 +298,26 @@ class BiometricStorage:
                     date, rhr_bpm, sleep_total_min, sleep_score, sleep_quality,
                     steps, vo2max, weight_kg, ctl, atl, ramp_rate,
                     hrv_ms, sleep_n3_min, sleep_rem_min, sleep_light_min, spo2_pct,
-                    updated_at
+                    stress_score, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(date) DO UPDATE SET
-                    rhr_bpm = excluded.rhr_bpm,
-                    sleep_total_min = excluded.sleep_total_min,
-                    sleep_score = excluded.sleep_score,
-                    sleep_quality = excluded.sleep_quality,
-                    steps = excluded.steps,
-                    vo2max = excluded.vo2max,
-                    weight_kg = excluded.weight_kg,
-                    ctl = excluded.ctl,
-                    atl = excluded.atl,
-                    ramp_rate = excluded.ramp_rate,
-                    hrv_ms = excluded.hrv_ms,
-                    sleep_n3_min = excluded.sleep_n3_min,
-                    sleep_rem_min = excluded.sleep_rem_min,
-                    sleep_light_min = excluded.sleep_light_min,
-                    spo2_pct = excluded.spo2_pct,
+                    rhr_bpm = COALESCE(excluded.rhr_bpm, wellness_daily.rhr_bpm),
+                    sleep_total_min = COALESCE(excluded.sleep_total_min, wellness_daily.sleep_total_min),
+                    sleep_score = COALESCE(excluded.sleep_score, wellness_daily.sleep_score),
+                    sleep_quality = COALESCE(excluded.sleep_quality, wellness_daily.sleep_quality),
+                    steps = COALESCE(excluded.steps, wellness_daily.steps),
+                    vo2max = COALESCE(excluded.vo2max, wellness_daily.vo2max),
+                    weight_kg = COALESCE(excluded.weight_kg, wellness_daily.weight_kg),
+                    ctl = COALESCE(excluded.ctl, wellness_daily.ctl),
+                    atl = COALESCE(excluded.atl, wellness_daily.atl),
+                    ramp_rate = COALESCE(excluded.ramp_rate, wellness_daily.ramp_rate),
+                    hrv_ms = COALESCE(excluded.hrv_ms, wellness_daily.hrv_ms),
+                    sleep_n3_min = COALESCE(excluded.sleep_n3_min, wellness_daily.sleep_n3_min),
+                    sleep_rem_min = COALESCE(excluded.sleep_rem_min, wellness_daily.sleep_rem_min),
+                    sleep_light_min = COALESCE(excluded.sleep_light_min, wellness_daily.sleep_light_min),
+                    spo2_pct = COALESCE(excluded.spo2_pct, wellness_daily.spo2_pct),
+                    stress_score = COALESCE(excluded.stress_score, wellness_daily.stress_score),
                     updated_at = excluded.updated_at;
                 """,
                 rows,
@@ -527,7 +531,8 @@ class BiometricStorage:
                 """
                 SELECT date, rhr_bpm, sleep_total_min, sleep_score, sleep_quality,
                        steps, vo2max, weight_kg, ctl, atl, ramp_rate,
-                       hrv_ms, sleep_n3_min, sleep_rem_min, sleep_light_min, spo2_pct
+                       hrv_ms, sleep_n3_min, sleep_rem_min, sleep_light_min, spo2_pct,
+                       stress_score
                 FROM wellness_daily
                 WHERE date >= ? AND date <= ?
                 ORDER BY date ASC;
@@ -544,7 +549,8 @@ class BiometricStorage:
                     """
                     SELECT date, rhr_bpm, sleep_total_min, sleep_score, sleep_quality,
                            steps, vo2max, weight_kg, ctl, atl, ramp_rate,
-                           hrv_ms, sleep_n3_min, sleep_rem_min, sleep_light_min, spo2_pct
+                           hrv_ms, sleep_n3_min, sleep_rem_min, sleep_light_min, spo2_pct,
+                           stress_score
                     FROM wellness_daily
                     WHERE date <= ?
                     ORDER BY date ASC;
@@ -556,7 +562,8 @@ class BiometricStorage:
                     """
                     SELECT date, rhr_bpm, sleep_total_min, sleep_score, sleep_quality,
                            steps, vo2max, weight_kg, ctl, atl, ramp_rate,
-                           hrv_ms, sleep_n3_min, sleep_rem_min, sleep_light_min, spo2_pct
+                           hrv_ms, sleep_n3_min, sleep_rem_min, sleep_light_min, spo2_pct,
+                           stress_score
                     FROM wellness_daily
                     ORDER BY date ASC;
                     """

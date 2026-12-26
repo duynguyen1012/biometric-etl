@@ -355,7 +355,7 @@ def create_dashboard_app(settings: Settings | None = None) -> FastAPI:
             "REST API powering physiological readiness (`0-100`), 30-day Z-score baselines, "
             "Banister `CTL/ATL/TSB/ACWR` curves, 5-zone HR polarization, and multi-sport `WoW`/`MoM` KPIs."
         ),
-        version="3.4.0",
+        version="3.5.0",
         openapi_tags=[
             {"name": "Observability", "description": "Container health & SQLite warehouse integrity probes."},
             {"name": "Analytics", "description": "Schema-validated multi-sport, wellness & anomaly-guard payloads."},

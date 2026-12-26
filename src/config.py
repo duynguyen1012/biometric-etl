@@ -80,6 +80,7 @@ class Settings(BaseSettings):
     # --- Local Persistence & Runtime Mode ---
     sqlite_db_path: Path = Field(default=Path("data/biometric_history.db"))
     local_export_dir: Path = Field(default=Path("data/exports"))
+    huawei_inbox_dir: Path = Field(default=Path("data/huawei_inbox"))
     biometric_mock_mode: bool = Field(
         default=False,
         description="When True, blocks live external sync mutations in MCP server",
@@ -130,6 +131,8 @@ class Settings(BaseSettings):
             self.sqlite_db_path = PROJECT_ROOT / self.sqlite_db_path
         if not self.local_export_dir.is_absolute():
             self.local_export_dir = PROJECT_ROOT / self.local_export_dir
+        if not self.huawei_inbox_dir.is_absolute():
+            self.huawei_inbox_dir = PROJECT_ROOT / self.huawei_inbox_dir
         if self.gdrive_service_account_file is not None:
             raw_sa = str(self.gdrive_service_account_file).strip()
             if raw_sa in ("", "."):
