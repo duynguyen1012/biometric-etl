@@ -303,7 +303,17 @@ class BiometricStorage:
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(date) DO UPDATE SET
                     rhr_bpm = COALESCE(excluded.rhr_bpm, wellness_daily.rhr_bpm),
-                    sleep_total_min = COALESCE(excluded.sleep_total_min, wellness_daily.sleep_total_min),
+                    sleep_total_min = CASE
+                        WHEN excluded.sleep_n3_min IS NOT NULL
+                          OR excluded.sleep_rem_min IS NOT NULL
+                          OR excluded.sleep_light_min IS NOT NULL
+                        THEN COALESCE(excluded.sleep_total_min, wellness_daily.sleep_total_min)
+                        WHEN wellness_daily.sleep_n3_min IS NOT NULL
+                          OR wellness_daily.sleep_rem_min IS NOT NULL
+                          OR wellness_daily.sleep_light_min IS NOT NULL
+                        THEN wellness_daily.sleep_total_min
+                        ELSE COALESCE(excluded.sleep_total_min, wellness_daily.sleep_total_min)
+                    END,
                     sleep_score = COALESCE(excluded.sleep_score, wellness_daily.sleep_score),
                     sleep_quality = COALESCE(excluded.sleep_quality, wellness_daily.sleep_quality),
                     steps = COALESCE(excluded.steps, wellness_daily.steps),

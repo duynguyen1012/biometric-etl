@@ -544,7 +544,20 @@ def render_markdown_report(snapshot: WeeklySnapshot) -> str:
         )
         lines.append("| :--- | :---: | :---: | :---: |")
 
-        compact_keys = ("rhr_bpm", "sleep_total_min", "sleep_score", "steps", "weight_kg", "ctl", "tsb")
+        compact_keys = (
+            "rhr_bpm",
+            "hrv_ms",
+            "sleep_total_min",
+            "sleep_n3_min",
+            "sleep_rem_min",
+            "sleep_score",
+            "spo2_pct",
+            "stress_score",
+            "steps",
+            "weight_kg",
+            "ctl",
+            "tsb",
+        )
         for key in compact_keys:
             mc = snapshot.monthly_biometrics.get(key)
             if not mc:
