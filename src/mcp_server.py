@@ -75,11 +75,12 @@ def create_mcp_server(settings: Settings | None = None) -> FastMCP:
     mcp = FastMCP(
         name="Personal Biometric & Multi-Sport Analytics MCP",
         instructions=(
-            "Provides holistic physiological readiness (RHR, Sleep, Banister CTL/ATL/TSB/ACWR), "
-            "multi-sport workout telemetry (Strength, Badminton, Running, Cycling, HIIT, Walking), "
-            "rolling WoW/MoM comparisons, and optional .FIT pool-swim sensor audit from SQLite. "
-            "When answering questions about 'today' or latest status and `sync_recommended` is True "
-            "(local SQLite lags behind `current_date_vn`), call `trigger_data_sync` first if live sync is enabled."
+            "Provides holistic physiological readiness (RHR, HRV, Sleep stages N3/REM, SpO2, Stress, "
+            "Banister CTL/ATL/TSB/ACWR), multi-sport workout telemetry (Strength, Badminton, Running, "
+            "Cycling, HIIT, Walking), rolling WoW/MoM comparisons, anomaly alerts, and optional .FIT "
+            "pool-swim sensor audit from SQLite. When answering questions about 'today' or latest status "
+            "and `sync_recommended` is True (local SQLite lags behind `current_date_vn`), call "
+            "`trigger_data_sync` first if live sync is enabled."
         ),
     )
 
@@ -481,7 +482,7 @@ def create_mcp_server(settings: Settings | None = None) -> FastMCP:
             f"(vs {ms.load_prev:.0f} prior week)\n\n"
             f"Tasks:\n"
             f"1. Call `get_recovery_and_wellness_summary` and `get_multisport_breakdown` for detailed daily & modality metrics.\n"
-            f"2. Diagnose autonomic recovery (RHR vs 30-day rolling baseline, sleep duration & score, TSB form).\n"
+            f"2. Diagnose autonomic recovery (RHR, HRV, SpO2, Stress when present vs 30-day rolling baselines, nocturnal sleep duration/stages N3 & REM, sleep score, TSB form).\n"
             f"3. Recommend concrete intensity & volume adjustments across strength, cardio, and racket/HIIT sessions for the next 7 days."
         )
 

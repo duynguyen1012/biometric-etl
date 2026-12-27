@@ -544,14 +544,15 @@ def run_pipeline(
         guide_path = inbox_dir / "HUONG_DAN.txt"
         if not guide_path.exists():
             guide_path.write_text(
-                "HUONG DAN NHAP DU LIEU SAU TU HUAWEI HEALTH (HRV, SpO2, Deep/REM/Light Sleep, Stress)\n"
-                "=================================================================================\n"
-                "1. Tren dien thoai, mo app Huawei Health -> Account Center -> Privacy Center -> Request your data.\n"
-                "2. Chon muc Health Data -> cho Huawei gui email -> tai file .zip ve may tinh.\n"
-                "3. Copy file .zip thang vao thu muc nay (khong can giai nen).\n"
-                "4. Lan dong bo tu dong tiep theo (07:30 / 21:30 / AtLogOn) se tu dong nap vao SQLite,\n"
-                "   hop nhat COALESCE an toan, day len Google Drive va chuyen file .zip vao thu muc processed/.\n"
-                "Hoac chay thu cong: python -m src.main --import-huawei-zip <duong-dan-file.zip>\n",
+                "HUONG DAN NHAP DU LIEU SAU TU HUAWEI HEALTH v17 (HRV, SpO2, Deep/REM/Light Sleep, Stress)\n"
+                "=====================================================================================\n"
+                "1. Mo https://id.huawei.com (hoac Account Center -> Privacy Center trong app Huawei Health).\n"
+                "2. Chon 'Yeu cau du lieu cua ban' -> CHI TICH DUY NHAT muc 'Suc khoe' (Health) -> Gui.\n"
+                "3. Cho Huawei gui link -> tai file .zip ve may tinh.\n"
+                "4. Neu file .zip co mat khau WinZip AES: giai nen bang WinRAR/7-Zip ra mot thu muc, sau do chay:\n"
+                "     .\\.venv\\Scripts\\python.exe -m src.main --days 90 --import-huawei-zip <thu-muc-da-giai-nen>\n"
+                "   (Neu file .zip khong ma hoa: chep thang vao thu muc nay, lich tu dong se nap & chuyen vao processed/.)\n"
+                "5. Sau khi nap, du lieu sau & tong ngu dem sach duoc giu vinh vien trong SQLite nho SQL COALESCE/CASE.\n",
                 encoding="utf-8",
             )
         proc_files, proc_days = process_huawei_inbox(inbox_dir, storage)
