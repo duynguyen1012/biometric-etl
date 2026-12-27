@@ -1099,3 +1099,73 @@ def test_incomplete_sleep_glitch_single_rhr_guard_enriched_telemetry_and_drive_m
     assert len(exported_json["activities_history_full"]) == exported_json["data_coverage"]["total_activities"]
     exported_md = (pipe_exp / "latest_weekly_biometric_report.md").read_text(encoding="utf-8")
     assert "Phạm vi kho dữ liệu đã đồng bộ" in exported_md
+
+
+def test_hrv_outlier_drop_stress_readiness_and_dashboard_deep_series(tmp_path: Path) -> None:
+    """Verify HRV acute dip anomaly, TruRelax stress readiness flags, deep prompt cues, and dashboard series."""
+    from src.dashboard import build_dashboard_payload
+
+    analyzer = BiometricAnalyzer()
+    as_of = date(2026, 12, 26)
+    base_series = _make_huawei_wellness_series(
+        as_of,
+        days=35,
+        baseline_rhr=46.0,
+        recent_rhr=46.0,
+        recent_sleep_min=450.0,
+        recent_sleep_score=84.0,
+        ctl=22.0,
+        atl=24.0,
+    )
+
+    # 1. Single-day acute HRV drop (-30% vs 30d baseline) + elevated stress (7d=50 vs 30d=30)
+    stressed_series = [
+        w.model_copy(
+            update={
+                "hrv_ms": 98.0 if w.date == as_of - timedelta(days=2) else 140.0,
+                "spo2_pct": 98.0,
+                "sleep_n3_min": 95.0,
+                "sleep_rem_min": 75.0,
+                "stress_score": 50.0 if w.date >= as_of - timedelta(days=6) else 30.0,
+            }
+        )
+        for w in base_series
+    ]
+    snap_high = analyzer.build_weekly_snapshot(stressed_series, [], as_of_date=as_of)
+    assert "HRV_DAILY_OUTLIER_DROP" in snap_high.anomaly_flags
+    assert "STRESS_ELEVATED" in snap_high.status_flags
+    assert snap_high.recovery_status == RecoveryStatus.STRAINED
+    assert "HRV" in snap_high.status_summary_vi and "Stress" in snap_high.status_summary_vi
+
+    md_high = render_markdown_report(snap_high)
+    assert "HRV_DAILY_OUTLIER_DROP" in md_high
+    assert "98.0 ⚠️" in md_high
+    assert "`HRV`, `N3`, `REM`, `SpO2`, `Stress`" in md_high
+
+    # 2. Low recovered stress (7d=22) grants positive STRESS_LOW_RECOVERED flag
+    calm_series = [
+        w.model_copy(
+            update={
+                "hrv_ms": 145.0,
+                "spo2_pct": 98.0,
+                "sleep_n3_min": 100.0,
+                "sleep_rem_min": 80.0,
+                "stress_score": 22.0 if w.date >= as_of - timedelta(days=6) else 30.0,
+            }
+        )
+        for w in base_series
+    ]
+    snap_calm = analyzer.build_weekly_snapshot(calm_series, [], as_of_date=as_of)
+    assert "STRESS_LOW_RECOVERED" in snap_calm.status_flags
+    assert "HRV_DAILY_OUTLIER_DROP" not in snap_calm.anomaly_flags
+
+    # 3. Dashboard WellnessTrendPoint exposes deep wearable series fields
+    store = BiometricStorage(tmp_path / "deep_dash.db")
+    store.upsert_wellness(stressed_series)
+    payload = build_dashboard_payload(store, as_of_date=as_of, is_demo=True)
+    last_pt = payload.wellness_30d_series[-1]
+    assert last_pt.hrv_ms == 140.0
+    assert last_pt.spo2_pct == 98.0
+    assert last_pt.stress_score == 50.0
+    assert last_pt.sleep_n3_min == 95.0
+    assert last_pt.sleep_rem_min == 75.0

@@ -34,8 +34,8 @@
 | Thành phần | Cách triển khai thực tế | Mã nguồn |
 | :--- | :--- | :--- |
 | **Đồng bộ & Lưu trữ SQLite** | Gọi REST API lấy dữ liệu (gồm cả tên thiết bị, tốc độ TB, độ cao leo, cadence, HRR 1 phút) về cơ sở dữ liệu **SQLite gồm 4 bảng liên kết** (`wellness_daily`, `activities_all`, `swim_sessions`, `swim_laps`), tự cập nhật bản ghi trùng ngày/mã buổi tập để không bị lưu lặp khi chạy lại. | [`src/intervals_client.py`](./src/intervals_client.py) · [`src/storage.py`](./src/storage.py) |
-| **Lọc nhiễu & Cảnh báo bất thường** | Kiểm tra lỗi dữ liệu trước khi lưu, lọc đoạn ngủ thiếu (`< 2.5h` không có điểm ngủ) và ngoại lai RHR đơn lẻ theo **mức tham chiếu 30 ngày (`IQR`)**, đồng thời tự động gắn cờ buổi tập chọn sai chế độ (`HIIT` nhịp tim thấp), quên tắt đồng hồ hoặc ghi trùng khung giờ. | [`src/models.py`](./src/models.py) · [`src/biometric_analyzer.py`](./src/biometric_analyzer.py) |
-| **Web Dashboard & Tài liệu API** | Cung cấp trang biểu đồ **FastAPI + Chart.js** kèm thanh trạng thái chất lượng dữ liệu, các endpoint `/api/dashboard` & `/api/anomalies` (**Swagger**) và FastMCP API trả dữ liệu JSON kèm độ phủ lịch sử (`data_coverage`) và đầy đủ trường cảm biến. | [`src/dashboard.py`](./src/dashboard.py) · [`src/mcp_server.py`](./src/mcp_server.py) |
+| **Lọc nhiễu & Cảnh báo bất thường** | Kiểm tra lỗi dữ liệu trước khi lưu, lọc đoạn ngủ thiếu (`< 2.5h` không có điểm ngủ), cảnh báo ngoại lai RHR đơn lẻ (`> +8 bpm`) và sụt giảm HRV đột ngột (`<= -20%`) theo **mức tham chiếu 30 ngày (`IQR`)**, tích hợp `Stress` vào điểm sẵn sàng (`0–100`), đồng thời gắn cờ buổi tập chọn sai chế độ (`HIIT` nhịp tim thấp), quên tắt đồng hồ hoặc ghi trùng khung giờ. | [`src/models.py`](./src/models.py) · [`src/biometric_analyzer.py`](./src/biometric_analyzer.py) |
+| **Web Dashboard & Tài liệu API** | Cung cấp trang biểu đồ **FastAPI + Chart.js** kèm thanh trạng thái chất lượng dữ liệu, biểu đồ **HRV & Stress** tự động hiển thị khi có dữ liệu, các endpoint `/api/dashboard` & `/api/anomalies` (**Swagger** `v3.6.0`) và FastMCP API trả dữ liệu JSON kèm độ phủ lịch sử (`data_coverage`). | [`src/dashboard.py`](./src/dashboard.py) · [`src/mcp_server.py`](./src/mcp_server.py) |
 | **Độ ổn định, Google Drive & Kiểm thử** | Tự động thử lại khi mạng chập chờn, đồng bộ toàn bộ lịch sử SQLite lên Google Drive kèm xác minh **`MD5 checksum`**, ẩn mã người dùng khỏi log, cấu hình **GitHub Actions** ngăn đẩy nhầm khóa API và chạy bộ kiểm thử **Pytest** (kèm chế độ 70 ngày dữ liệu mẫu). | [`src/drive_exporter.py`](./src/drive_exporter.py) · [`tests/`](./tests/) |
 
 ---
@@ -93,7 +93,7 @@ python -m src.main --mock --dry-run --days 70
 BIOMETRIC_MOCK_MODE=true SQLITE_DB_PATH=data/mock_biometric_history.db uvicorn src.dashboard:app --port 8000
 ```
 
-> **Bổ sung dữ liệu sâu từ Huawei Health (`HRV`, `SpO2`, `Deep/REM/Light sleep`, `Stress`):** Chạy `python -m src.main --import-huawei-zip <file.zip>` hoặc thả gói xuất *Huawei Health Privacy Export `.zip`* vào thư mục `data/huawei_inbox/` — hệ thống tự động nạp, hợp nhất `COALESCE` an toàn (không bị mất khi sync Intervals.icu hằng ngày) và đồng bộ lên Google Drive.
+> **Bổ sung dữ liệu sâu từ Huawei Health v17 (`HRV`, `SpO2`, `Deep/REM/Light sleep`, `Stress`):** Chạy `python -m src.main --import-huawei-zip <file.zip-hoac-thu-muc-da-giai-nen>` hoặc thả gói `.zip` không mã hóa vào `data/huawei_inbox/`. Parser đọc đúng schema thật Huawei v17 (`500044`, `700013`, `type=9` tách ngủ trưa, `400021`, `500026`, `500024`), tự bỏ qua an toàn file ZIP mã hóa AES, và hợp nhất SQL `COALESCE`/`CASE` để giữ vĩnh viễn chỉ số sâu lẫn tổng ngủ đêm sạch khi sync Intervals.icu hằng ngày.
 
 ---
 

@@ -15,6 +15,7 @@ from src.models import (
     CleanedSwimSession,
     HIIT_MAX_VALID_Z1_SHARE_PCT,
     HIIT_MIN_VALID_AVG_HR_BPM,
+    HRV_DAILY_OUTLIER_DROP_PCT,
     HRZoneDistribution,
     MetricComparison,
     MonthlyMetricComparison,
@@ -24,6 +25,8 @@ from src.models import (
     RecoveryCorrelationSummary,
     RecoveryStatus,
     RHR_DAILY_OUTLIER_DELTA_BPM,
+    STRESS_ELEVATED_SCORE,
+    STRESS_LOW_RECOVERED_SCORE,
     SportGroupComparison,
     SwimPeriodSummary,
     TrainingLoadSnapshot,
@@ -301,6 +304,9 @@ class BiometricAnalyzer:
 
         rhr_comp = baselines.get("rhr_bpm")
         rhr_30d = rhr_comp.avg_30d if rhr_comp is not None else None
+        hrv_comp = baselines.get("hrv_ms")
+        hrv_30d = hrv_comp.avg_30d if hrv_comp is not None else None
+        hrv_std_30d = hrv_comp.std_30d if hrv_comp is not None else None
         for w in sorted(wellness_7d, key=lambda x: x.date):
             if rhr_30d is not None and w.rhr_bpm is not None:
                 delta = round(w.rhr_bpm - rhr_30d, 1)
@@ -320,6 +326,33 @@ class BiometricAnalyzer:
                                 f"vọt `+{delta:.1f} bpm` (vượt ngưỡng `+{RHR_DAILY_OUTLIER_DELTA_BPM:.0f} bpm`) "
                                 f"so với nền 30 ngày (`{rhr_30d:.1f} bpm`) — nghi nhiễu cảm biến khi ngủ "
                                 "hoặc phản ứng sinh lý cấp tính (thức khuya, mất nước, ốm nhẹ)."
+                            ),
+                        )
+                    )
+            if hrv_30d is not None and hrv_30d > 0 and w.hrv_ms is not None:
+                drop_pct = round(((w.hrv_ms - hrv_30d) / hrv_30d) * 100.0, 1)
+                z_hrv = (
+                    round((w.hrv_ms - hrv_30d) / hrv_std_30d, 2)
+                    if hrv_std_30d is not None and hrv_std_30d > 0
+                    else None
+                )
+                if drop_pct <= -HRV_DAILY_OUTLIER_DROP_PCT or (
+                    z_hrv is not None and z_hrv <= -1.8 and drop_pct <= -15.0
+                ):
+                    if "HRV_DAILY_OUTLIER_DROP" not in flags:
+                        flags.append("HRV_DAILY_OUTLIER_DROP")
+                    alerts.append(
+                        AnomalyAlert(
+                            code="HRV_DAILY_OUTLIER_DROP",
+                            category="biometric",
+                            severity="outlier",
+                            reference_id=w.date.isoformat(),
+                            timestamp_label=w.date.isoformat(),
+                            title=f"HRV sụt sâu {w.hrv_ms:.1f} ms ({drop_pct:.1f}% vs nền 30d)",
+                            detail_vi=(
+                                f"Ngày `{w.date.isoformat()}` ghi nhận HRV `{w.hrv_ms:.1f} ms`, "
+                                f"sụt `{drop_pct:.1f}%` so với nền 30 ngày (`{hrv_30d:.1f} ms`) — "
+                                "cảnh báo căng thẳng hệ thần kinh tự chủ (quá tải, thiếu ngủ hoặc ốm nhẹ)."
                             ),
                         )
                     )
@@ -964,6 +997,25 @@ class BiometricAnalyzer:
             severe_flags.append("SPO2_LOW_WARNING")
             score -= 25
 
+        stress = baselines.get("stress_score")
+        if stress and stress.avg_7d is not None:
+            if stress.avg_7d >= STRESS_ELEVATED_SCORE or (
+                stress.delta_pct is not None
+                and stress.delta_abs is not None
+                and stress.delta_pct >= 20.0
+                and stress.delta_abs >= 5.0
+            ):
+                negative_flags.append("STRESS_ELEVATED")
+                score -= 8
+            elif stress.avg_7d <= STRESS_LOW_RECOVERED_SCORE or (
+                stress.delta_pct is not None
+                and stress.delta_abs is not None
+                and stress.delta_pct <= -10.0
+                and stress.delta_abs <= -3.0
+            ):
+                positive_flags.append("STRESS_LOW_RECOVERED")
+                score += 3
+
         score = max(0, min(100, score))
 
         has_hrv_drop = (
@@ -1001,6 +1053,18 @@ class BiometricAnalyzer:
                 "ỔN ĐỊNH (NORMAL): Nhịp tim nghỉ (RHR), giấc ngủ và tải vận động đa môn (CTL/ATL/TSB) nằm trong "
                 "biên độ cân bằng của đường nền 30 ngày. Có thể duy trì lịch tập tiêu chuẩn."
             )
+
+        deep_available = [
+            label
+            for key, label in (
+                ("hrv_ms", "HRV"),
+                ("spo2_pct", "SpO2"),
+                ("stress_score", "Stress"),
+            )
+            if key in baselines and baselines[key].avg_7d is not None
+        ]
+        if deep_available:
+            summary_vi += f" Đã tích hợp thêm chỉ số chuyên sâu từ đồng hồ: {', '.join(deep_available)}."
 
         all_flags = severe_flags + negative_flags + positive_flags
         return status, score, all_flags, summary_vi

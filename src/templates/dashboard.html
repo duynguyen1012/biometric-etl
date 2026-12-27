@@ -205,6 +205,19 @@
           <canvas id="banisterChart"></canvas>
         </div>
       </div>
+
+      <div id="deep-metrics-card" class="card p-6 lg:col-span-12 hidden">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 class="text-base font-bold text-slate-900">30-Day Deep Wearable Recovery — HRV (RMSSD) &amp; TruRelax Stress</h2>
+            <p class="text-xs text-slate-500">Populated automatically from Huawei Health Privacy Export (v17) merged safely via SQLite COALESCE</p>
+          </div>
+          <span id="deep-metrics-pill" class="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200"></span>
+        </div>
+        <div class="h-64">
+          <canvas id="deepMetricsChart"></canvas>
+        </div>
+      </div>
     </section>
 
     <!-- 4. Multi-Sport Modality Table & Top Highlighted Workouts -->
@@ -665,6 +678,60 @@
           }
         }
       });
+
+      // 3b. Conditional Deep Wearable Metrics Chart (HRV & Stress — shown when present in SQLite)
+      destroyChart('deepMetrics');
+      const deepCard = document.getElementById('deep-metrics-card');
+      const hasDeepSeries = w30.some(p => p.hrv_ms != null || p.stress_score != null);
+      if (hasDeepSeries) {
+        deepCard.classList.remove('hidden');
+        const hrvAvg = snap.biometric_baselines.hrv_ms?.avg_7d;
+        const spo2Avg = snap.biometric_baselines.spo2_pct?.avg_7d;
+        const stressAvg = snap.biometric_baselines.stress_score?.avg_7d;
+        const pillBits = [];
+        if (hrvAvg != null) pillBits.push(`7d HRV ${hrvAvg.toFixed(1)} ms`);
+        if (spo2Avg != null) pillBits.push(`SpO2 ${spo2Avg.toFixed(1)}%`);
+        if (stressAvg != null) pillBits.push(`Stress ${stressAvg.toFixed(1)}`);
+        document.getElementById('deep-metrics-pill').textContent = pillBits.join(' • ');
+        charts.deepMetrics = new Chart(document.getElementById('deepMetricsChart'), {
+          type: 'line',
+          data: {
+            labels: w30.map(p => p.date.slice(5)),
+            datasets: [
+              {
+                label: 'HRV RMSSD (ms)',
+                data: w30.map(p => p.hrv_ms),
+                borderColor: '#059669',
+                backgroundColor: 'rgba(5, 150, 105, 0.08)',
+                tension: 0.3,
+                pointRadius: 2.5,
+                yAxisID: 'y'
+              },
+              {
+                type: 'bar',
+                label: 'Stress (0–100)',
+                data: w30.map(p => p.stress_score),
+                backgroundColor: 'rgba(245, 158, 11, 0.25)',
+                borderColor: 'rgba(245, 158, 11, 0.7)',
+                borderWidth: 1,
+                borderRadius: 4,
+                yAxisID: 'y1'
+              }
+            ]
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            interaction: { mode: 'index', intersect: false },
+            scales: {
+              y: { position: 'left', title: { display: true, text: 'HRV (ms)' }, grid: { color: '#f1f5f9' } },
+              y1: { position: 'right', min: 0, max: 100, title: { display: true, text: 'Stress Score' }, grid: { drawOnChartArea: false } }
+            }
+          }
+        });
+      } else {
+        deepCard.classList.add('hidden');
+      }
 
       // 4. Banister 60d Chart
       destroyChart('banister');

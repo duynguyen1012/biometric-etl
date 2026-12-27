@@ -136,6 +136,7 @@ def _render_anomaly_guard_section(
     lines.append(f"- **Cờ cảnh báo chất lượng dữ liệu:** {flag_badges} (`{len(alerts)}` mục cần lưu ý)")
 
     rhr_alerts = [a for a in alerts if a.code == "RHR_DAILY_OUTLIER_SPIKE"]
+    hrv_alerts = [a for a in alerts if a.code == "HRV_DAILY_OUTLIER_DROP"]
     sleep_alerts = [a for a in alerts if a.code == "SLEEP_DATA_INCOMPLETE_GLITCH"]
     hiit_alerts = [a for a in alerts if a.code == "HIIT_LOW_INTENSITY_MISMATCH"]
     idle_alerts = [a for a in alerts if a.code == "WORKOUT_EXCESSIVE_IDLE_TIME"]
@@ -143,6 +144,9 @@ def _render_anomaly_guard_section(
 
     for alert in rhr_alerts:
         lines.append(f"- **⚠️ Ngoại lai sinh trắc học (`{alert.code}`):** {alert.detail_vi}")
+
+    for alert in hrv_alerts:
+        lines.append(f"- **⚠️ Sụt giảm HRV bất thường (`{alert.code}`):** {alert.detail_vi}")
 
     for alert in sleep_alerts:
         lines.append(f"- **⚠️ Dữ liệu ngủ thiếu (`{alert.code}`):** {alert.detail_vi}")
@@ -217,6 +221,9 @@ def render_markdown_report(snapshot: WeeklySnapshot) -> str:
         )
     rhr_outlier_dates = {
         a.reference_id for a in anomaly_alerts if a.code == "RHR_DAILY_OUTLIER_SPIKE"
+    }
+    hrv_outlier_dates = {
+        a.reference_id for a in anomaly_alerts if a.code == "HRV_DAILY_OUTLIER_DROP"
     }
     sleep_glitch_dates = {
         a.reference_id for a in anomaly_alerts if a.code == "SLEEP_DATA_INCOMPLETE_GLITCH"
@@ -372,7 +379,10 @@ def render_markdown_report(snapshot: WeeklySnapshot) -> str:
                 load_cell,
             ]
             if has_hrv:
-                cells.insert(1, _fmt_num(w.hrv_ms, 1))
+                hrv_cell = _fmt_num(w.hrv_ms, 1)
+                if w.date.isoformat() in hrv_outlier_dates and w.hrv_ms is not None:
+                    hrv_cell = f"{hrv_cell} ⚠️"
+                cells.insert(1, hrv_cell)
             if has_n3_rem:
                 n3_s = _fmt_num(w.sleep_n3_min, 0)
                 rem_s = _fmt_num(w.sleep_rem_min, 0)
@@ -609,9 +619,21 @@ def render_markdown_report(snapshot: WeeklySnapshot) -> str:
 
     lines.append("## 5. Hướng Dẫn Phân Tích Dành Cho Gemini Spark (Monday Health Briefing)")
     lines.append("")
+    deep_prompt_bits = [
+        lbl
+        for key, lbl in (
+            ("hrv_ms", "`HRV`"),
+            ("sleep_n3_min", "`N3`"),
+            ("sleep_rem_min", "`REM`"),
+            ("spo2_pct", "`SpO2`"),
+            ("stress_score", "`Stress`"),
+        )
+        if key in snapshot.biometric_baselines
+    ]
+    deep_prompt_clause = f", {', '.join(deep_prompt_bits)}" if deep_prompt_bits else ""
     lines.append(
         f"1. **Đánh giá Phục hồi Thần kinh Tự chủ & Giấc ngủ:** Đối chiếu điểm sẵn sàng `{snapshot.recovery_score}/100` "
-        f"(`{snapshot.recovery_status.value}`), biến thiên `RHR`, thời lượng/điểm giấc ngủ và chỉ số `TSB / ACWR` "
+        f"(`{snapshot.recovery_status.value}`), biến thiên `RHR`, thời lượng/điểm giấc ngủ{deep_prompt_clause} và chỉ số `TSB / ACWR` "
         "với đường nền 30 ngày để xác định mức độ thích nghi sinh lý."
     )
     lines.append(

@@ -3,7 +3,7 @@
   "info": {
     "title": "Biometric & Multi-Sport Analytics API",
     "description": "REST API powering physiological readiness (`0-100`), 30-day Z-score baselines, Banister `CTL/ATL/TSB/ACWR` curves, 5-zone HR polarization, and multi-sport `WoW`/`MoM` KPIs.",
-    "version": "3.5.0"
+    "version": "3.6.0"
   },
   "paths": {
     "/api/health": {
@@ -329,6 +329,7 @@
               "HIIT_LOW_INTENSITY_MISMATCH",
               "WORKOUT_EXCESSIVE_IDLE_TIME",
               "RHR_DAILY_OUTLIER_SPIKE",
+              "HRV_DAILY_OUTLIER_DROP",
               "SLEEP_DATA_INCOMPLETE_GLITCH",
               "OVERLAPPING_DUPLICATE_WORKOUT"
             ],
@@ -836,7 +837,7 @@
           "polarization_note_vi": {
             "type": "string",
             "title": "Polarization Note Vi",
-            "default": "Ch\u01b0a c\u00f3 d\u1eef li\u1ec7u ph\u00e2n v\u00f9ng nh\u1ecbp tim Z1\u2013Z5."
+            "default": "Chưa có dữ liệu phân vùng nhịp tim Z1–Z5."
           },
           "polarization_note_en": {
             "type": "string",
@@ -988,7 +989,7 @@
           "interpretation": {
             "type": "string",
             "title": "Interpretation",
-            "default": "Ch\u01b0a \u0111\u1ee7 d\u1eef li\u1ec7u"
+            "default": "Chưa đủ dữ liệu"
           }
         },
         "type": "object",
@@ -1066,7 +1067,7 @@
           "interpretation": {
             "type": "string",
             "title": "Interpretation",
-            "default": "Ch\u01b0a \u0111\u1ee7 d\u1eef li\u1ec7u"
+            "default": "Chưa đủ dữ liệu"
           }
         },
         "type": "object",
@@ -1351,7 +1352,7 @@
           "insight_vi": {
             "type": "string",
             "title": "Insight Vi",
-            "default": "Ch\u01b0a \u0111\u1ee7 c\u1eb7p ng\u00e0y li\u00ean ti\u1ebfp \u0111\u1ec3 \u01b0\u1edbc l\u01b0\u1ee3ng ph\u1ea3n \u1ee9ng ph\u1ee5c h\u1ed3i c\u00e1 nh\u00e2n."
+            "default": "Chưa đủ cặp ngày liên tiếp để ước lượng phản ứng phục hồi cá nhân."
           },
           "insight_en": {
             "type": "string",
@@ -2306,6 +2307,17 @@
             ],
             "title": "Rhr Bpm"
           },
+          "hrv_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hrv Ms"
+          },
           "sleep_hours": {
             "anyOf": [
               {
@@ -2317,6 +2329,28 @@
             ],
             "title": "Sleep Hours"
           },
+          "sleep_n3_min": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sleep N3 Min"
+          },
+          "sleep_rem_min": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sleep Rem Min"
+          },
           "sleep_score": {
             "anyOf": [
               {
@@ -2327,6 +2361,28 @@
               }
             ],
             "title": "Sleep Score"
+          },
+          "spo2_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Spo2 Pct"
+          },
+          "stress_score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stress Score"
           },
           "steps": {
             "anyOf": [
@@ -2378,7 +2434,7 @@
           "date"
         ],
         "title": "WellnessTrendPoint",
-        "description": "Daily point for 30-day RHR, Sleep, and 60-day Banister CTL/ATL/TSB charts."
+        "description": "Daily point for 30-day RHR, Sleep, deep Huawei metrics, and 60-day Banister CTL/ATL/TSB charts."
       }
     }
   },

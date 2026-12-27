@@ -49,12 +49,17 @@ class SwimAuditPoint(BaseModel):
 
 
 class WellnessTrendPoint(BaseModel):
-    """Daily point for 30-day RHR, Sleep, and 60-day Banister CTL/ATL/TSB charts."""
+    """Daily point for 30-day RHR, Sleep, deep Huawei metrics, and 60-day Banister CTL/ATL/TSB charts."""
 
     date: str
     rhr_bpm: float | None = None
+    hrv_ms: float | None = None
     sleep_hours: float | None = None
+    sleep_n3_min: float | None = None
+    sleep_rem_min: float | None = None
     sleep_score: float | None = None
+    spo2_pct: float | None = None
+    stress_score: float | None = None
     steps: int | None = None
     ctl: float | None = None
     atl: float | None = None
@@ -207,8 +212,13 @@ def build_dashboard_payload(
         WellnessTrendPoint(
             date=w.date.isoformat(),
             rhr_bpm=w.rhr_bpm,
+            hrv_ms=w.hrv_ms,
             sleep_hours=w.sleep_hours,
+            sleep_n3_min=w.sleep_n3_min,
+            sleep_rem_min=w.sleep_rem_min,
             sleep_score=w.sleep_score,
+            spo2_pct=w.spo2_pct,
+            stress_score=w.stress_score,
             steps=w.steps,
             ctl=w.ctl,
             atl=w.atl,
@@ -355,7 +365,7 @@ def create_dashboard_app(settings: Settings | None = None) -> FastAPI:
             "REST API powering physiological readiness (`0-100`), 30-day Z-score baselines, "
             "Banister `CTL/ATL/TSB/ACWR` curves, 5-zone HR polarization, and multi-sport `WoW`/`MoM` KPIs."
         ),
-        version="3.5.0",
+        version="3.6.0",
         openapi_tags=[
             {"name": "Observability", "description": "Container health & SQLite warehouse integrity probes."},
             {"name": "Analytics", "description": "Schema-validated multi-sport, wellness & anomaly-guard payloads."},
